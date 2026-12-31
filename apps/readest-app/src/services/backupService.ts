@@ -751,6 +751,15 @@ async function restoreLibraryEntries(
   const bulkEntries: FileEntry[] = [];
   const orphanImports: FileEntry[] = [];
 
+  const queueBookFiles = (entries: FileEntry[]) => {
+    for (const entry of entries) {
+      const merge =
+        process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1' &&
+        entry.filename.endsWith('/config.json');
+      (merge ? configMerges : bulkEntries).push(entry);
+    }
+  };
+
   for (const backupBook of backupBooks) {
     restoredHashes.add(backupBook.hash);
     const existingBook = currentBooksMap.get(backupBook.hash);
@@ -782,13 +791,7 @@ async function restoreLibraryEntries(
       }
       // Another OpenRead tab may import this same hash during extraction.
       // Configs must use the locked merge path even for a new library row.
-      for (const entry of bookFileEntries) {
-        (process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1' &&
-        entry.filename.endsWith('/config.json')
-          ? configMerges
-          : bulkEntries
-        ).push(entry);
-      }
+      queueBookFiles(bookFileEntries);
       currentBooks.push(backupBook);
       currentBooksMap.set(backupBook.hash, backupBook);
       booksAdded++;
@@ -809,7 +812,7 @@ async function restoreLibraryEntries(
     if (!(await appService.exists(hash, 'Books'))) {
       await appService.createDir(hash, 'Books');
     }
-    bulkEntries.push(...orphanEntries);
+    queueBookFiles(orphanEntries);
     orphanImports.push(bookEntry);
   }
 
@@ -840,28 +843,37 @@ async function restoreLibraryEntries(
     onProgress?.(configMerges.length + current, total, name);
   });
   done = configMerges.length + bulkEntries.length;
+  // The archive may contain a book missing from its own library.json.
+  // Keep its config out of bulk extraction until import confirms the hash.
+  const orphanConfigs = new Map<string, BookConfig>();
   for (const { filename, json } of mergedConfigs) {
-    const book = currentBooksMap.get(filename.split('/')[0]!);
-    if (process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1' && book) {
-      await appService.saveBookConfig(book, JSON.parse(json) as BookConfig);
-    } else {
+    if (process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] !== '1') {
       await appService.writeFile(filename, 'Books', json);
+      continue;
     }
+    const hash = filename.split('/')[0]!;
+    const config = JSON.parse(json) as BookConfig;
+    if (orphanHashes.has(hash)) orphanConfigs.set(hash, config);
+    else await appService.saveBookConfig(currentBooksMap.get(hash)!, config);
   }
 
   for (const bookEntry of orphanImports) {
     tick(bookEntry.filename);
+    let imported;
     try {
       const filePath = await appService.resolveFilePath(bookEntry.filename, 'Books');
-      const imported = await appService.importBook(filePath, currentBooks, { overwrite: true });
-      if (imported) {
-        currentBooksMap.set(imported.hash, imported);
-        restoredHashes.add(imported.hash);
-        booksAdded++;
-      }
+      imported = await appService.importBook(filePath, currentBooks, { overwrite: true });
     } catch (error) {
       console.warn(`Failed to import orphan book from ${bookEntry.filename}:`, error);
+      continue;
     }
+    if (!imported) continue;
+    const hash = bookEntry.filename.split('/')[0]!;
+    const config = orphanConfigs.get(hash);
+    if (config && imported.hash === hash) await appService.saveBookConfig(imported, config);
+    currentBooksMap.set(imported.hash, imported);
+    restoredHashes.add(imported.hash);
+    booksAdded++;
   }
 
   // Make revived books out-rank the cloud's deletion tombstone in the

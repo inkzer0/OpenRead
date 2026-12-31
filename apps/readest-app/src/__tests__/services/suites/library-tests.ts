@@ -283,12 +283,35 @@ export function libraryTests(getService: () => AppService) {
       ]);
     });
 
-    it('should un-delete when the incoming row was changed after the delete', async () => {
+    it('keeps a deletion when a stale tab saves the whole shelf after a page turn', async () => {
+      const service = getService();
+      await service.saveLibraryBooks([makeBook({ hash: 'a', updatedAt: 5000, deletedAt: 5000 })]);
+      await service.saveLibraryBooks([
+        makeBook({ hash: 'a', updatedAt: 6000, deletedAt: null, progress: [3, 100] }),
+        makeBook({ hash: 'b' }),
+      ]);
+      expect((await service.loadLibraryBooks()).find((b) => b.hash === 'a')?.deletedAt).toBe(5000);
+    });
+
+    it('preserves a newer download when another tab saves a stale library', async () => {
+      const service = getService();
+      await service.saveLibraryBooks([
+        makeBook({ hash: 'a', downloadedAt: 5000, updatedAt: 5000 }),
+      ]);
+      await service.saveLibraryBooks([
+        makeBook({ hash: 'a', downloadedAt: null, updatedAt: 2000 }),
+      ]);
+      expect((await service.loadLibraryBooks())[0]?.downloadedAt).toBe(5000);
+    });
+
+    it('should un-delete on a fresh re-import', async () => {
       const service = getService();
       await service.saveLibraryBooks([makeBook({ hash: 'a', updatedAt: 5000, deletedAt: 5000 })]);
 
-      // A re-import stamps updatedAt after the delete.
-      await service.saveLibraryBooks([makeBook({ hash: 'a', updatedAt: 6000, deletedAt: null })]);
+      // importBook refreshes createdAt as well as updatedAt.
+      await service.saveLibraryBooks([
+        makeBook({ hash: 'a', createdAt: 6000, updatedAt: 6000, deletedAt: null }),
+      ]);
 
       const loaded = await service.loadLibraryBooks();
       expect(loaded[0]!.deletedAt).toBeNull();

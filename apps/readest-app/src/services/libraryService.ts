@@ -1,6 +1,6 @@
 import { FileSystem, SaveLibraryBooksOptions } from '@/types/system';
 import { Book } from '@/types/book';
-import { getLibraryFilename } from '@/utils/book';
+import { getLibraryFilename, getLocalBookFilename } from '@/utils/book';
 import { safeLoadJSON, safeSaveJSON } from './persistence';
 import { mergeBookMetadata } from './sync/file/merge';
 
@@ -36,6 +36,7 @@ function mergeRows(row: Book, other: Book): Book {
     merged.coverDownloadedAt = other.coverDownloadedAt;
   }
   if (other.updatedAt > row.updatedAt) {
+    merged.downloadedAt = other.downloadedAt === undefined ? row.downloadedAt : other.downloadedAt;
     merged.uploadedAt = other.uploadedAt === undefined ? row.uploadedAt : other.uploadedAt;
   }
   return merged;
@@ -60,11 +61,8 @@ export async function saveLibraryBooks(
   // This stops a stale or partially-loaded in-memory library (e.g. the
   // cold-start "Open with" race) from wiping library.json. Deliberate removals
   // must go through `{ replace: true }`.
-  // A tombstone on disk also survives a row last changed before the delete:
-  // a desktop reader window saves the library it loaded when it opened, and
-  // that copy undid deletes made in the library window since (#8531). An
-  // un-delete (re-import, upload, restore) stamps `updatedAt` after it. So does
-  // reading the book, which is no un-delete: `options.reading` names those.
+  // Reading bumps updatedAt. Only a fresh import, upload or explicit
+  // remote revival can replace a tombstone during an ordinary save.
   const existing = await safeLoadJSON<Book[]>(fs, getLibraryFilename(), 'Books', [], isLibrary);
   const merged = new Map<string, Book>();
   for (const book of existing) merged.set(book.hash, book);
@@ -94,16 +92,34 @@ export async function saveLibraryBooks(
         continue;
       }
       if (options?.reading || book.updatedAt <= onDisk.deletedAt) continue;
+      if (
+        options?.reviveHash !== book.hash &&
+        Math.max(book.createdAt ?? 0, book.uploadedAt ?? 0) <= onDisk.deletedAt
+      )
+        continue;
     }
     if (onDisk && book.deletedAt && (onDisk.deletedAt ?? onDisk.updatedAt) > book.deletedAt)
       continue;
     if (!onDisk || onDisk.deletedAt || book.deletedAt) {
       merged.set(book.hash, book);
-    } else if (options?.reading && !options.reading.hashes.has(book.hash)) {
-      merged.set(book.hash, mergeRows(onDisk, book));
-    } else {
-      merged.set(book.hash, mergeRows(book, onDisk));
+      continue;
     }
+    const row =
+      options?.reading && !options.reading.hashes.has(book.hash)
+        ? mergeRows(onDisk, book)
+        : mergeRows(book, onDisk);
+    // A page turn can be newer than either a download or a local removal.
+    // Only probe the managed file if the two tabs disagree about its presence.
+    if (
+      process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1' &&
+      !row.filePath &&
+      !!book.downloadedAt !== !!onDisk.downloadedAt
+    ) {
+      row.downloadedAt = (await fs.exists(getLocalBookFilename(row), 'Books'))
+        ? book.downloadedAt || onDisk.downloadedAt
+        : null;
+    }
+    merged.set(book.hash, row);
   }
   await safeSaveJSON(fs, getLibraryFilename(), 'Books', Array.from(merged.values()));
 }

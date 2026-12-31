@@ -173,7 +173,9 @@ export const createAppLocalStore = ({
           ? [...library.slice(0, existingIndex), book, ...library.slice(existingIndex + 1)]
           : [...library, book];
       try {
-        await appService.saveLibraryBooks(newLibrary);
+        if (existingIndex >= 0)
+          await appService.saveLibraryBooks(newLibrary, { reviveHash: book.hash });
+        else await appService.saveLibraryBooks(newLibrary);
       } catch (error) {
         if (process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] !== '1') throw error;
         // This is a cache of an already committed cloud row.

@@ -196,6 +196,30 @@ describe('RemoteFile fetcher injection', () => {
 });
 
 describe('RemoteFile multi-chunk fetchRange', () => {
+  it('fills short 206 responses in cached, single and parallel reads', async () => {
+    const data = Uint8Array.from({ length: 1200000 }, (_, i) => i % 251);
+    const fetcher = async (_input: unknown, init?: RequestInit) => {
+      if (init?.method === 'HEAD')
+        return new Response(null, { headers: { 'Content-Length': String(data.length) } });
+      const range = new Headers(init?.headers).get('Range')!;
+      const [start, end] = range.slice(6).split('-').map(Number) as [number, number];
+      const last = Math.min(end, start + 32767);
+      return new Response(data.slice(start, last + 1), {
+        status: 206,
+        headers: { 'Content-Range': `bytes ${start}-${last}/${data.length}` },
+      });
+    };
+    const file = await new RemoteFile('https://example.test/book', 'book', '', 0, fetcher).open();
+    for (const [start, end] of [
+      [123, 80000],
+      [100, 500100],
+    ] as const) {
+      const actual = await file.slice(start, end).arrayBuffer();
+      expect(Buffer.from(actual).equals(data.subarray(start, end))).toBe(true);
+    }
+    expect(Buffer.from(await file.arrayBuffer()).equals(data)).toBe(true);
+    expect(Buffer.from(await new Response(file.stream()).arrayBuffer()).equals(data)).toBe(true);
+  });
   it('rejects a repeated chunk with the right length but wrong offset', async () => {
     const fetcher = async () =>
       new Response(new Uint8Array(4), { status: 206, headers: { 'Content-Range': 'bytes 0-3/8' } });

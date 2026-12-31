@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
+import { saveLibraryBooks } from '@/services/libraryService';
 import { saveBookConfig } from '@/services/bookService';
 import type { Book, BookConfig, BookNote } from '@/types/book';
 import type { FileSystem } from '@/types/system';
@@ -42,6 +43,20 @@ function disk(initial: string) {
 }
 
 describe('OpenRead local config merge', () => {
+  it('checks actual file presence when tabs disagree about a download', async () => {
+    vi.stubEnv('NEXT_PUBLIC_OPENREAD_WORKERS', '1');
+    try {
+      for (const exists of [true, false]) {
+        const stored = disk(JSON.stringify([{ ...book, downloadedAt: 10, updatedAt: 10 }]));
+        stored.fs.exists = async () => exists;
+        await saveLibraryBooks(stored.fs, [{ ...book, downloadedAt: null, updatedAt: 20 }]);
+        const rows = JSON.parse(stored.writeFile.mock.calls.at(-1)![2]);
+        expect(rows[0].downloadedAt).toBe(exists ? 10 : null);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it('keeps settings edited in another tab during a progress save', async () => {
     const stored = disk(
       JSON.stringify({

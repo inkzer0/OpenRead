@@ -44,9 +44,39 @@ const entryNames = async (zip: ArrayBuffer) => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('selective backups (#7752)', () => {
+  it('routes an unlisted book config through the locked save after importing the book', async () => {
+    vi.stubEnv('NEXT_PUBLIC_OPENREAD_WORKERS', '1');
+    const { ZipWriter, BlobWriter, TextReader } = await import('@zip.js/zip.js');
+    const writer = new ZipWriter(new BlobWriter(), { useWebWorkers: false });
+    await writer.add('library.json', new TextReader('[]'));
+    await writer.add('abc/book.epub', new TextReader('book'));
+    await writer.add(
+      'abc/config.json',
+      new TextReader(JSON.stringify({ booknotes: [{ id: 'backup' }] })),
+    );
+    const writeFile = vi.fn(),
+      saveBookConfig = vi.fn(),
+      importBook = vi.fn(async () => book);
+    const target = Object.assign(makeAppService(), {
+      writeFile,
+      saveBookConfig,
+      importBook,
+      readFile: async () => JSON.stringify({ booknotes: [{ id: 'live' }] }),
+    });
+    await restoreFromBackupZip(target, await writer.close());
+    expect(writeFile.mock.calls.map(([path]) => path)).toEqual(['abc/book.epub']);
+    expect(saveBookConfig).toHaveBeenCalledWith(
+      book,
+      expect.objectContaining({ booknotes: [{ id: 'live' }, { id: 'backup' }] }),
+    );
+    expect(importBook.mock.invocationCallOrder[0]!).toBeLessThan(
+      saveBookConfig.mock.invocationCallOrder[0]!,
+    );
+  });
   it('leaves the library out of a settings-only backup', async () => {
     vi.spyOn(StatisticsDb, 'open').mockRejectedValue(new Error('unused'));
     const appService = makeAppService([book], { libraryColumns: 4 });

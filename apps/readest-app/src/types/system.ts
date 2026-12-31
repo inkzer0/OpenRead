@@ -88,6 +88,8 @@ export interface SaveLibraryBooksOptions {
   replace?: boolean;
   /** Restore only the changes made against this pre-extraction snapshot. */
   restoreBase?: ReadonlyMap<string, Book>;
+  /** A live cloud record explicitly superseding a known local deletion. */
+  reviveHash?: string;
   /**
    * Reject when Android storage permission is denied instead of only logging.
    * Use when subsequent state changes depend on this write having completed.
