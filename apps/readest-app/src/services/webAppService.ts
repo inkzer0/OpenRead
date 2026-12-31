@@ -1,7 +1,9 @@
 import {
   FileSystem, BaseDir, AppPlatform, ResolvedPath, FileItem, SaveLibraryBooksOptions,
 } from '@/types/system';
-import type { Book } from '@/types/book';
+import type { Book, BookConfig } from '@/types/book';
+import type { SystemSettings } from '@/types/settings';
+import { saveBookConfig as saveMergedBookConfig } from './bookService';
 import { DatabaseOpts, DatabaseService } from '@/types/database';
 import { SchemaType } from '@/services/database/migrate';
 import { getOSPlatform, isValidURL } from '@/utils/misc';
@@ -567,6 +569,16 @@ export class WebAppService extends BaseAppService {
     return navigator.locks.request('openread:library-json', () =>
       super.saveLibraryBooks(books, options),
     );
+  }
+
+  override async saveBookConfig(book: Book, config: BookConfig, settings?: SystemSettings) {
+    if (process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] !== '1') {
+      return super.saveBookConfig(book, config, settings);
+    }
+    const save = () => saveMergedBookConfig(this.fs, book, config, settings, true);
+    return navigator.locks
+      ? navigator.locks.request(`openread:config:${book.hash}`, save)
+      : save();
   }
 
   override async loadLibraryBooks() {

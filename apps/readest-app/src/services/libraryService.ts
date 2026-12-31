@@ -6,6 +6,9 @@ import { mergeBookMetadata } from './sync/file/merge';
 
 const COVER_CONCURRENCY = 20;
 
+const isLibrary = (value: unknown): value is Book[] =>
+  Array.isArray(value) && value.every((book) => book && typeof book.hash === 'string');
+
 async function processInBatches<T>(
   items: T[],
   concurrency: number,
@@ -26,7 +29,7 @@ export async function loadLibraryBooks(
     await fs.createDir('', 'Books', true);
   }
 
-  const books = await safeLoadJSON<Book[]>(fs, libraryFilename, 'Books', []);
+  const books = await safeLoadJSON<Book[]>(fs, libraryFilename, 'Books', [], isLibrary);
 
   await processInBatches(books, COVER_CONCURRENCY, async (book) => {
     book.coverImageUrl = await generateCoverImageUrl(book);
@@ -74,11 +77,29 @@ export async function saveLibraryBooks(
   // that copy undid deletes made in the library window since (#8531). An
   // un-delete (re-import, upload, restore) stamps `updatedAt` after it. So does
   // reading the book, which is no un-delete: `options.reading` names those.
-  const existing = await safeLoadJSON<Book[]>(fs, getLibraryFilename(), 'Books', []);
+  const existing = await safeLoadJSON<Book[]>(fs, getLibraryFilename(), 'Books', [], isLibrary);
   const merged = new Map<string, Book>();
   for (const book of existing) merged.set(book.hash, book);
   for (const book of incoming) {
     const onDisk = merged.get(book.hash);
+    if (options?.restoreBase) {
+      const before = options.restoreBase.get(book.hash);
+      // A row created, purged, deleted or revived while the archive was
+      // being extracted belongs to the newer operation, not the restore.
+      if (!onDisk || !before) {
+        if (!onDisk && !before) merged.set(book.hash, book);
+        continue;
+      }
+      if (onDisk.deletedAt !== before.deletedAt) continue;
+      const restored = { ...book };
+      for (const field of Object.keys({ ...before, ...onDisk }) as (keyof Book)[]) {
+        if (JSON.stringify(before[field]) !== JSON.stringify(onDisk[field])) {
+          Object.assign(restored, { [field]: onDisk[field] });
+        }
+      }
+      merged.set(book.hash, restored);
+      continue;
+    }
     if (onDisk?.deletedAt && !book.deletedAt) {
       if (options?.reading?.hashes.has(book.hash)) {
         options.reading.onDeleted(onDisk);
@@ -87,7 +108,7 @@ export async function saveLibraryBooks(
       if (book.updatedAt < onDisk.deletedAt) continue;
     }
     if (onDisk?.deletedAt && book.deletedAt && onDisk.deletedAt > book.deletedAt) continue;
-    if (!onDisk || onDisk.deletedAt || book.deletedAt || options?.overwrite) {
+    if (!onDisk || onDisk.deletedAt || book.deletedAt) {
       merged.set(book.hash, book);
     } else if (options?.reading && !options.reading.hashes.has(book.hash)) {
       merged.set(book.hash, mergeRows(onDisk, book));

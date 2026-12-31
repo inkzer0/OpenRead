@@ -86,8 +86,8 @@ export interface SaveLibraryBooksOptions {
    * default merge-floor protects against silently dropping books on disk.
    */
   replace?: boolean;
-  /** Restore operations can deliberately overwrite a newer on-disk row. */
-  overwrite?: boolean;
+  /** Restore only the changes made against this pre-extraction snapshot. */
+  restoreBase?: ReadonlyMap<string, Book>;
   /**
    * Reject when Android storage permission is denied instead of only logging.
    * Use when subsequent state changes depend on this write having completed.

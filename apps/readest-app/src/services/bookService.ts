@@ -49,6 +49,8 @@ import { TxtToEpubConverter } from '@/utils/txt';
 import { svg2png } from '@/utils/svg';
 import { normalizeMetadataIsbn } from '@/utils/isbn';
 import { BookFileNotFoundError } from './errors';
+import { mergeNotes } from './sync/file/merge';
+import { unifyAnnotations } from '@/utils/booknoteMigration';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import {
   isBookFileContentSource,
@@ -1328,7 +1330,32 @@ export async function saveBookConfig(
   book: Book,
   config: BookConfig,
   settings?: SystemSettings,
+  mergeLocal = false,
 ): Promise<void> {
+  // WebAppService holds a per-book lock around this read/merge/write.
+  if (mergeLocal) {
+    const stored = await readBookConfig(fs, book);
+    if (stored !== null) {
+      const disk = JSON.parse(stored) as BookConfig;
+      const diskNotes = (disk.schemaVersion ?? 0) < 2
+        ? unifyAnnotations(disk.booknotes ?? [])
+        : disk.booknotes ?? [];
+      const notes = mergeNotes(config.booknotes ?? [], diskNotes);
+      const incomingClock = config.readingProgressUpdatedAt ?? (config.location ? config.updatedAt : 0);
+      const diskClock = disk.readingProgressUpdatedAt ?? (disk.location ? disk.updatedAt : 0);
+      const keepDiskPosition = !!disk.location && (!config.location || diskClock >= incomingClock);
+      config = {
+        ...config,
+        booknotes: notes,
+        ...(keepDiskPosition ? {
+          location: disk.location,
+          progress: disk.progress,
+          xpointer: disk.xpointer,
+          readingProgressUpdatedAt: diskClock,
+        } : {}),
+      };
+    }
+  }
   let serializedConfig: string;
   if (settings) {
     const globalViewSettings = {

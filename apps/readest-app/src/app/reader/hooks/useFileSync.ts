@@ -677,6 +677,13 @@ export const useFileSync = (bookKey: string) => {
     debouncedPush();
   }, [debouncedPush]);
 
+  // A blocked first push must be retried after a successful pull, even if
+  // the merged position is unchanged and no new relocate event fires.
+  const pullAndFlush = useCallback(async () => {
+    await syncRefs.current.pullNow();
+    if (dirtyRef.current) await syncRefs.current.pushNow();
+  }, []);
+
   // Pull once on book open (waiting for a known location), then push if the
   // remote was empty so the per-book directory is created on first use. The
   // book-file/cover uploads ride along on the same trigger.
@@ -691,8 +698,8 @@ export const useFileSync = (bookKey: string) => {
       if (!merged) {
         editRevision.current += 1;
         dirtyRef.current = true;
-        await syncRefs.current.pushNow();
       }
+      if (dirtyRef.current) await syncRefs.current.pushNow();
       await Promise.all([syncRefs.current.pushBookCoverNow(), syncRefs.current.pushBookFileNow()]);
     })();
   }, [isReady, progress?.location]);
@@ -746,7 +753,7 @@ export const useFileSync = (bookKey: string) => {
       if (event.detail?.bookKey && event.detail.bookKey !== bookKey) return;
       lastPulledAtRef.current = 0;
       hasPulledOnce.current = false;
-      syncRefs.current.pullNow();
+      void pullAndFlush();
     };
     eventDispatcher.on('push-file-sync', handlePush);
     eventDispatcher.on('pull-file-sync', handlePull);
@@ -756,7 +763,7 @@ export const useFileSync = (bookKey: string) => {
       eventDispatcher.off('pull-file-sync', handlePull);
       eventDispatcher.off('flush-file-sync', handlePush);
     };
-  }, [bookKey, debouncedPush]);
+  }, [bookKey, debouncedPush, pullAndFlush]);
 
   useEffect(() => {
     if (!openReadOnly) return;
@@ -771,12 +778,11 @@ export const useFileSync = (bookKey: string) => {
   useEffect(() => {
     if (!openReadOnly) return;
     const onOnline = () => {
-      if (dirtyRef.current) debouncedPush();
-      else void syncRefs.current.pullNow();
+      void pullAndFlush();
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
-  }, [openReadOnly, debouncedPush]);
+  }, [openReadOnly, pullAndFlush]);
 
   // [CF-FORK] Flush the current config before the browser freezes the page.
   useEffect(() => {
@@ -799,7 +805,7 @@ export const useFileSync = (bookKey: string) => {
     if (!isReady) return;
     if (isActive) {
       if (Date.now() - lastPulledAtRef.current < PULL_COOLDOWN_MS) return;
-      syncRefs.current.pullNow();
+      void pullAndFlush();
     } else if (dirtyRef.current) {
       debouncedPush.flush();
     }

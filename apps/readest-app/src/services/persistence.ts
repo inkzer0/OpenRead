@@ -30,16 +30,17 @@ export async function safeLoadJSON<T>(
   filename: string,
   base: BaseDir,
   defaultValue: T,
+  validate?: (value: unknown) => boolean,
 ): Promise<T> {
   const backupFilename = `${filename}.bak`;
 
   const mainResult = await loadJSONFile(fs, filename, base);
-  if (mainResult.success) {
+  if (mainResult.success && (!validate || validate(mainResult.data))) {
     return mainResult.data as T;
   }
 
   const backupResult = await loadJSONFile(fs, backupFilename, base);
-  if (backupResult.success) {
+  if (backupResult.success && (!validate || validate(backupResult.data))) {
     try {
       const backupData = JSON.stringify(backupResult.data, null, 2);
       await fs.writeFile(filename, base, backupData);
@@ -49,6 +50,12 @@ export async function safeLoadJSON<T>(
     return backupResult.data as T;
   }
 
+  // A new file is the only safe reason to start a validated store empty.
+  // In particular, a transient read/parse failure must not authorize a save
+  // that replaces the existing library and its backup with an empty floor.
+  if (validate && ((await fs.exists(filename, base)) || (await fs.exists(backupFilename, base)))) {
+    throw new Error(`Unable to read valid ${filename} or its backup`);
+  }
   return defaultValue;
 }
 

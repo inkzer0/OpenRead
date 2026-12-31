@@ -712,6 +712,13 @@ async function restoreLibraryEntries(
 
   // Load current library
   const currentBooks = await appService.loadLibraryBooks();
+  // Snapshot only the rows present before extraction. Later library saves
+  // must not roll back changes made in another reader while restoring.
+  const restoreBase = new Map(
+    currentBooks.map(({ coverImageUrl: _cover, ...book }) =>
+      [book.hash, JSON.parse(JSON.stringify(book)) as Book] as const),
+  );
+  const restoredHashes = new Set<string>();
 
   const currentBooksMap = new Map<string, Book>();
   for (const book of currentBooks) {
@@ -741,6 +748,7 @@ async function restoreLibraryEntries(
   const orphanImports: FileEntry[] = [];
 
   for (const backupBook of backupBooks) {
+    restoredHashes.add(backupBook.hash);
     const existingBook = currentBooksMap.get(backupBook.hash);
     const bookDir = backupBook.hash;
 
@@ -804,11 +812,12 @@ async function restoreLibraryEntries(
     tick(entry.filename);
     const data = await entry.getData!(new Uint8ArrayWriter());
     let currentConfig: Partial<BookConfig> = {};
-    try {
+    if (await appService.exists(entry.filename, 'Books')) {
       const str = (await appService.readFile(entry.filename, 'Books', 'text')) as string;
       currentConfig = JSON.parse(str);
-    } catch {
-      /* use empty config if current doesn't exist */
+      if (!currentConfig || typeof currentConfig !== 'object' || Array.isArray(currentConfig)) {
+        throw new Error('Invalid current book config');
+      }
     }
     const backupConfig: Partial<BookConfig> = JSON.parse(new TextDecoder().decode(data));
     const mergedConfig = mergeBookConfigs(currentConfig, backupConfig);
@@ -820,7 +829,12 @@ async function restoreLibraryEntries(
   });
   done = configMerges.length + bulkEntries.length;
   for (const { filename, json } of mergedConfigs) {
-    await appService.writeFile(filename, 'Books', json);
+    const book = currentBooksMap.get(filename.split('/')[0]!);
+    if (process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1' && book) {
+      await appService.saveBookConfig(book, JSON.parse(json) as BookConfig);
+    } else {
+      await appService.writeFile(filename, 'Books', json);
+    }
   }
 
   for (const bookEntry of orphanImports) {
@@ -830,6 +844,7 @@ async function restoreLibraryEntries(
       const imported = await appService.importBook(filePath, currentBooks, { overwrite: true });
       if (imported) {
         currentBooksMap.set(imported.hash, imported);
+        restoredHashes.add(imported.hash);
         booksAdded++;
       }
     } catch (error) {
@@ -842,7 +857,10 @@ async function restoreLibraryEntries(
   reviveRestoredBooks(revivedBooks);
 
   // Save merged library
-  await appService.saveLibraryBooks(currentBooks, { overwrite: true });
+  await appService.saveLibraryBooks(
+    currentBooks.filter((book) => restoredHashes.has(book.hash)),
+    { restoreBase },
+  );
 
   return { booksAdded, booksUpdated };
 }
