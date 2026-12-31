@@ -16,6 +16,7 @@ import { getFallbackCoverColor } from '@/utils/cover';
 import { getInitializedAppService } from '@/services/environment';
 import { observeCoverForThumbnail } from '@/services/coverThumbnailService';
 import { useDefaultBookshelfCovers } from '@/hooks/useDefaultBookshelfCovers';
+import { useBookCoverUrl } from '@/hooks/useBookCoverUrl';
 import { useLibraryStore } from '@/store/libraryStore';
 
 export const HideBookCoversContext = createContext<boolean | undefined>(undefined);
@@ -65,16 +66,25 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
       reportedThumbnail ?? getInitializedAppService()?.getCoverThumbnailUrl(book) ?? null;
     const usableThumbnail = matchingThumbnail === failedThumbnailUrl ? null : matchingThumbnail;
     const metadataCoverImageUrl = book.metadata?.coverImageUrl || null;
-    const coverImageUrl = metadataCoverImageUrl || usableThumbnail || book.coverImageUrl || null;
     const shelfHideCovers = useContext(HideBookCoversContext);
     const defaultShelfCovers = useDefaultBookshelfCovers();
     const hideCovers = shelfHideCovers ?? defaultShelfCovers.hideCovers;
-    const displayCoverUrl = hideCovers ? null : coverImageUrl;
+    const localCover = useBookCoverUrl(
+      hideCovers || metadataCoverImageUrl || usableThumbnail ? null : book,
+      coverRef,
+    );
+    const coverImageUrl = metadataCoverImageUrl || usableThumbnail || localCover;
+    const displayCoverUrl = hideCovers || coverImageUrl === '_blank' ? null : coverImageUrl;
+    const ratioKey =
+      book.coverImageUrl === undefined && localCover
+        ? `${book.hash}:${book.coverHash ?? ''}`
+        : displayCoverUrl;
     const shelfPlainCovers = useContext(PlainPlaceholderCoversContext);
     // Hidden covers and the plain option share the neutral title panel.
     const plainFallback =
       hideCovers || (shelfPlainCovers ?? defaultShelfCovers.plainPlaceholderCovers);
-    const author = formatAuthors(book.author || book.metadata?.author || '');
+    const showFallback = !displayCoverUrl || imageError;
+    const author = showFallback ? formatAuthors(book.author || book.metadata?.author || '') : '';
 
     const shouldShowSpine = showSpine && !hideCovers && imageLoaded && !imageError;
 
@@ -83,8 +93,7 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
       setImageError(false);
       const img = e.currentTarget;
       if (onAspectRatioChange && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        if (displayCoverUrl)
-          coverAspectRatios.set(displayCoverUrl, img.naturalWidth / img.naturalHeight);
+        if (ratioKey) coverAspectRatios.set(ratioKey, img.naturalWidth / img.naturalHeight);
         onAspectRatioChange(img.naturalWidth / img.naturalHeight);
       }
     };
@@ -114,9 +123,9 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
 
     useLayoutEffect(() => {
       // A hidden cover drops the shape of the one shown before it.
-      const ratio = displayCoverUrl ? coverAspectRatios.get(displayCoverUrl) : null;
+      const ratio = ratioKey ? coverAspectRatios.get(ratioKey) : null;
       if (ratio !== undefined) onAspectRatioChange?.(ratio);
-    }, [displayCoverUrl]);
+    }, [ratioKey]);
 
     // A thumbnail reported after a failed load may sit at the same path, now written.
     useEffect(() => {
@@ -212,7 +221,7 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
         <div
           className={clsx(
             'fallback-cover absolute inset-0',
-            displayCoverUrl && !imageError && 'invisible',
+            !showFallback && 'invisible',
             'text-center font-serif font-medium',
             plainFallback
               ? ['text-neutral-content p-2', isPreview ? 'bg-base-200/50' : 'bg-base-100']
@@ -220,7 +229,7 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
             imageClassName,
           )}
           style={
-            plainFallback
+            !showFallback || plainFallback
               ? undefined
               : {
                   backgroundColor: getFallbackCoverColor(book.hash || ''),
@@ -228,7 +237,7 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
                 }
           }
         >
-          {plainFallback ? (
+          {!showFallback ? null : plainFallback ? (
             <>
               <div className='flex h-1/2 items-center justify-center'>
                 <span
@@ -307,6 +316,7 @@ const BookCover: React.FC<BookCoverProps> = memo<BookCoverProps>(
     return (
       prevProps.book.hash === nextProps.book.hash &&
       prevProps.book.coverHash === nextProps.book.coverHash &&
+      prevProps.book.coverDownloadedAt === nextProps.book.coverDownloadedAt &&
       prevProps.book.deletedAt === nextProps.book.deletedAt &&
       prevProps.book.coverImageUrl === nextProps.book.coverImageUrl &&
       prevProps.book.metadata?.coverImageUrl === nextProps.book.metadata?.coverImageUrl &&

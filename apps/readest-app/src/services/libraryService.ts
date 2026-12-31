@@ -4,24 +4,12 @@ import { getLibraryFilename } from '@/utils/book';
 import { safeLoadJSON, safeSaveJSON } from './persistence';
 import { mergeBookMetadata } from './sync/file/merge';
 
-const COVER_CONCURRENCY = 20;
-
 const isLibrary = (value: unknown): value is Book[] =>
   Array.isArray(value) && value.every((book) => book && typeof book.hash === 'string');
 
-async function processInBatches<T>(
-  items: T[],
-  concurrency: number,
-  fn: (item: T) => Promise<void>,
-): Promise<void> {
-  for (let i = 0; i < items.length; i += concurrency) {
-    await Promise.all(items.slice(i, i + concurrency).map(fn));
-  }
-}
-
 export async function loadLibraryBooks(
   fs: FileSystem,
-  generateCoverImageUrl: (book: Book) => Promise<string>,
+  getCoverImageUrl?: (book: Book) => string,
 ): Promise<Book[]> {
   const libraryFilename = getLibraryFilename();
 
@@ -31,10 +19,10 @@ export async function loadLibraryBooks(
 
   const books = await safeLoadJSON<Book[]>(fs, libraryFilename, 'Books', [], isLibrary);
 
-  await processInBatches(books, COVER_CONCURRENCY, async (book) => {
-    book.coverImageUrl = await generateCoverImageUrl(book);
+  for (const book of books) {
+    book.coverImageUrl = getCoverImageUrl?.(book);
     book.updatedAt ??= book.lastUpdated || Date.now();
-  });
+  }
 
   return books;
 }
