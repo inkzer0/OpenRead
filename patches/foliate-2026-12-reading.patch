@@ -1,0 +1,138 @@
+diff --git a/search.js b/search.js
+--- a/search.js
++++ b/search.js
+@@ -81,7 +81,7 @@
+             const startIndex = strIndex
+             const startOffset = index - (sum - strs[strIndex].length)
+             const end = index + needleLength
+-            while (sum <= end) sum += strs[++strIndex].length
++            while (sum <= end && strIndex < strs.length - 1) sum += strs[++strIndex].length
+             const endIndex = strIndex
+             const endOffset = end - (sum - strs[strIndex].length)
+             const range = { startIndex, startOffset, endIndex, endOffset }
+diff --git a/epubcfi.js b/epubcfi.js
+--- a/epubcfi.js
++++ b/epubcfi.js
+@@ -267,11 +267,13 @@
+     }
+     const { offset } = parts[parts.length - 1]
+     if (!Array.isArray(node)) return { node, offset }
+-    // get underlying text node and offset from the chunk
++    // Split text nodes represent one logical chunk.
++    const at = offset || 0
+     let sum = 0
+     for (const n of node) {
+         const { length } = n.nodeValue
+-        if (sum + length >= offset) return { node: n, offset: offset - sum }
++        if (sum + length >= at || n === node[node.length - 1])
++            return { node: n, offset: at - sum }
+         sum += length
+     }
+ }
+@@ -314,7 +316,12 @@
+ // the child before it, past any inert one (a spread spacer before a page
+ // break, readest/readest#6873).
+ const endInsideChild = (node, offset) => {
+-    while (isElementNode(node) && offset > 0) {
++    while (isElementNode(node) && (offset > 0 || isSkipNode(node))) {
++        if (offset === 0) {
++            offset = Array.prototype.indexOf.call(node.parentNode.childNodes, node)
++            node = node.parentNode
++            continue
++        }
+         const child = node.childNodes[offset - 1]
+         if (isInertNode(child)) {
+             offset--
+@@ -335,21 +342,32 @@
+ // at (element, 0) already reads back as itself. A cfi-skip wrapper has no step
+ // of its own, so a start on one moves to the start of its first child.
+ const startInsideChild = (node, offset) => {
+-    if (!isElementNode(node) || offset === 0) return [node, offset]
++    if (!isElementNode(node) || offset === 0 && !isSkipNode(node)) return [node, offset]
+     const isContent = x => (isTextNode(x) || isElementNode(x)) && !isInertNode(x)
+     // past any inert child (a spread spacer before a page break)
+     let i = offset
+     while (node.childNodes[i] && isInertNode(node.childNodes[i])) i++
+-    let next = node.childNodes[i]
++    const next = node.childNodes[i]
+     if (!isContent(next)) return endInsideChild(node, offset)
+-    while (isSkipNode(next) && isContent(next.firstChild)) next = next.firstChild
+-    return [next, 0]
++    return isSkipNode(next) ? startInsideChild(next, 0) : [next, 0]
+ }
+ 
++// Inert content has no CFI step; move its boundary before the inert node.
++const outOfInert = (node, offset) => {
++    for (let inert; (inert = (isElementNode(node) ? node : node.parentNode)
++        ?.closest?.('[cfi-inert]'));) {
++        node = inert.parentNode
++        offset = Array.prototype.indexOf.call(node.childNodes, inert)
++    }
++    return [node, offset]
++}
++
+ export const fromRange = (range, filter) => {
+-    const start = nodeToParts(...startInsideChild(range.startContainer, range.startOffset), filter)
++    const start = nodeToParts(
++        ...startInsideChild(...outOfInert(range.startContainer, range.startOffset)), filter)
+     if (range.collapsed) return toString([start])
+-    const end = nodeToParts(...endInsideChild(range.endContainer, range.endOffset), filter)
++    const end = nodeToParts(
++        ...endInsideChild(...outOfInert(range.endContainer, range.endOffset)), filter)
+     return buildRange([start], [end])
+ }
+ 
+diff --git a/fixed-layout.js b/fixed-layout.js
+--- a/fixed-layout.js
++++ b/fixed-layout.js
+@@ -370,6 +370,8 @@
+     #scrollLoadingCount = 0
+     #scrollIdleTimer = null
+     #scrollCurrentIndex = -1
++    // Where the strip put #scrollCurrentIndex at its start, until it scrolls away.
++    #scrollPlacedAt = null
+     // True while the host is actively scrolling. Pages load interactive only
+     // when idle so a page that finishes loading mid-scroll can't flip its iframe
+     // interactive and let its own pointer handlers hijack the native scroll.
+@@ -447,6 +449,11 @@
+             this.#setScrollProgression(restoredPos)
+         }
+         this.#scrollCurrentIndex = anchor.index
++        // A re-render keeps a page the strip was put at, also once the
++        // offset has been rounded to whole pixels.
++        const placed = anchor.fraction === 0 || (this.#scrollPlacedAt !== null
++            && Math.abs(anchor.scrollPos - this.#scrollPlacedAt) < 1)
++        this.#scrollPlacedAt = placed ? restoredPos : null
+     }
+     // Length of the viewport along the scroll axis.
+     #scrollViewLength() {
+@@ -1293,6 +1300,9 @@
+             this.#teardownScrollPage(page)
+         }
+         this.#scrollPages = []
++        // The next strip is measured afresh, or entering scrolled mode again
++        // would place the reader by this one's pages (page 1 at the top).
++        this.#scrollLayout = layoutScrollPages({ sizes: [], gap: 0, overlap: 0 })
+         this.#scrollMounted.clear()
+         this.#scrollLoadGen.clear()
+         this.#scrollLoadingCount = 0
+@@ -1597,9 +1607,18 @@
+             this.#updateScrollWindow()
+         }
+         this.#scrollCurrentIndex = index
++        this.#scrollPlacedAt = Math.min(start,
++            Math.max(0, this.#scrollTotalLength() - this.#scrollViewLength()))
+     }
+     #reportScrollLocation() {
+-        const index = this.#getScrollIndex()
++        // A page the strip was put at stays the reader's page until the strip
++        // scrolls away: with pages smaller than half the view, the middle of
++        // it is on the next page, and reporting that moved the reader on a
++        // page each time a book was opened (readest #8949).
++        const placed = this.#scrollPlacedAt !== null
++            && Math.abs(this.#scrollProgression() - this.#scrollPlacedAt) < 1
++        if (!placed) this.#scrollPlacedAt = null
++        const index = placed ? this.#scrollCurrentIndex : this.#getScrollIndex()
+         if (index < 0) return
+         this.#scrollCurrentIndex = index
+         this.dispatchEvent(new CustomEvent('relocate', { detail:
