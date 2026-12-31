@@ -894,6 +894,7 @@ export class FileSyncEngine {
         // incremental path — see isRemoteBookMissingLocally.
         return (
           shouldApplyRemoteBookMetadata(local, rb) ||
+          (options.indexedBooksOnly && local.openreadConfigPending) ||
           (fullSync && isRemoteBookMissingLocally(local, rb))
         );
       });
@@ -910,13 +911,17 @@ export class FileSyncEngine {
           // config GET per book — which on a first run after the fix would be
           // one of each for the whole library.
           const bytesMayHaveMoved = isRemoteBookClockNewer(local, rb);
+          const pendingConfig = options.indexedBooksOnly && local.openreadConfigPending;
           // Re-pull the cover so a changed cover travels with the metadata. The
           // subsequent push-side pushBookCover HEAD/size short-circuit then
           // matches (local now equals remote), so we never bounce it back up.
-          if (bytesMayHaveMoved) {
+          if (bytesMayHaveMoved || (pendingConfig && !local.coverDownloadedAt)) {
             try {
               const coverBytes = await this.pullBookCover(rb.hash);
-              if (coverBytes) await this.store.saveBookCover(merged, coverBytes);
+              if (coverBytes) {
+                await this.store.saveBookCover(merged, coverBytes);
+                if (pendingConfig) merged.coverDownloadedAt = Date.now();
+              }
             } catch (e) {
               noteAbort(e);
               console.warn('file sync: metadata cover pull failed', rb.hash, e);
@@ -927,7 +932,7 @@ export class FileSyncEngine {
           // notes wouldn't propagate without re-walking every book. In full-sync
           // mode the push loop pulls each config, so we skip this to avoid a
           // duplicate GET.
-          if (!fullSync && bytesMayHaveMoved) {
+          if ((!fullSync && bytesMayHaveMoved) || pendingConfig) {
             try {
               const localConfig = (await this.store.loadConfig(merged)) ?? {
                 updatedAt: 0,
@@ -938,6 +943,8 @@ export class FileSyncEngine {
                 await this.store.saveBookConfig(merged, pull.mergedConfig);
                 if (pull.changed) result.configsDownloaded += 1;
               }
+              // The config is now durable, or the remote has no config.
+              delete merged.openreadConfigPending;
             } catch (e) {
               noteAbort(e);
               console.warn('file sync: metadata config pull failed', rb.hash, e);
@@ -1146,10 +1153,22 @@ export class FileSyncEngine {
               }
             } catch (e) {
               console.warn('file sync: config download failed', rb.hash, e);
-              // The indexed row carries the remote config cursor. Defer adding
-              // it until the config is durable; the outer catch clears the
-              // discovery cache so unchanged remote indexes are retried.
-              if (options.indexedBooksOnly) throw e;
+              if (options.indexedBooksOnly) {
+                noteAbort(e);
+                if (aborted()) throw e;
+                // A verified cloud book remains visible even when IndexedDB
+                // is full. This local-only marker retries the config without
+                // depending on the peer changing the shelf's clock.
+                rb.openreadConfigPending = true;
+                failedConfigHashes.add(rb.hash);
+                result.failures += 1;
+                result.failedBooks.push({
+                  hash: rb.hash,
+                  title: rb.title || rb.hash,
+                  phase: 'download',
+                  reason: formatFailureReason(e),
+                });
+              }
             }
 
             rb.uploadedAt = rb.uploadedAt ?? Date.now();

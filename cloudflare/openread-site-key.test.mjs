@@ -47,6 +47,10 @@ test('correct key unlocks private pages with a scoped cookie that rejects tamper
   const response = await call('/', { headers: { Cookie: cookie } }, env);
   assert.equal(await response.text(), 'Library');
   assert.match(response.headers.get('Cache-Control'), /no-store/);
+  assert.equal(response.headers.get('Cross-Origin-Opener-Policy'), 'same-origin');
+  assert.equal(response.headers.get('Cross-Origin-Embedder-Policy'), 'require-corp');
+  const script = await call('/_next/static/example.js', { headers: { Cookie: cookie } }, env);
+  assert.equal(script.headers.get('Cross-Origin-Embedder-Policy'), 'require-corp');
   const bad = cookie.slice(0, -1) + (cookie.endsWith('a') ? 'b' : 'a');
   assert.equal((await call('/', { headers: { Cookie: bad } }, env)).status, 401);
   assert.equal((await call('/', { headers: { Cookie: cookie } }, {

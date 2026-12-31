@@ -105,6 +105,7 @@ interface ReaderStore {
     timeinfo: TimeInfo,
     range: Range,
     fraction: number,
+    confirmedEnd?: boolean,
   ) => void;
   getProgress: (key: string) => BookProgress | null;
   setView: (key: string, view: FoliateView) => void;
@@ -556,6 +557,7 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
     timeinfo: TimeInfo,
     range: Range,
     fraction: number,
+    confirmedEnd?: boolean,
   ) => {
     const id = key.split('-')[0]!;
     const bookData = useBookDataStore.getState().booksData[id];
@@ -574,7 +576,11 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       if (existingBook.readingStatus === 'unread') {
         newReadingStatus = undefined;
       }
-      if (progressPercentage >= 100 && existingBook.readingStatus !== 'finished') {
+      const finished =
+        process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1'
+          ? confirmedEnd === true && progress[1] > 0 && progress[0] >= progress[1]
+          : progressPercentage >= 100;
+      if (finished && existingBook.readingStatus !== 'finished') {
         newReadingStatus = 'finished';
       }
       updateBookProgress(id, progress, newReadingStatus);

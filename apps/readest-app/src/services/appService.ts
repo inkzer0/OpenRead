@@ -650,11 +650,17 @@ export abstract class BaseAppService implements AppService {
           // A broken or unavailable browser cache must not hide the R2 copy.
         }
       }
-      const { openOpenReadBook } = await import('@/services/sync/file/openreadCloudLibrary');
+      const { openOpenReadBook, canCacheOpenReadBody } = await import(
+        '@/services/sync/file/openreadCloudLibrary'
+      );
       const file = await openOpenReadBook(book);
-      void this.fs.writeFile(getOpenReadCachePath(book), 'Books', file).catch(() => {
-        // Offline caching is optional; the reader already has the bytes.
-      });
+      void canCacheOpenReadBody(file.size)
+        .then(async (allowed) => {
+          if (allowed) await this.fs.writeFile(getOpenReadCachePath(book), 'Books', file);
+        })
+        .catch(() => {
+          // Offline caching is optional; the reader already has the bytes.
+        });
       return { book, file };
     }
     if (isAbsEbook(book)) {

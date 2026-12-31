@@ -190,6 +190,10 @@ function protectAsset(response) {
   const protectedResponse = new Response(response.body, response);
   protectedResponse.headers.set('Cache-Control', 'private, no-store');
   protectedResponse.headers.set('Referrer-Policy', 'no-referrer');
+  // The static export has no Next.js middleware. Supply the same isolation
+  // headers here so the browser's Turso WASM workers can share memory.
+  protectedResponse.headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+  protectedResponse.headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
   if (response.headers.get('Content-Type')?.includes('text/html') && response.body) {
     protectedResponse.headers.delete('ETag');
     protectedResponse.headers.delete('Content-Length');

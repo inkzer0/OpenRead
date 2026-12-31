@@ -667,10 +667,70 @@ test('conditional R2: a newly discovered remote book retries its config after te
     }),
   );
   const first = await engine.syncLibrary(rows, auditOpts);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ openreadConfigPending: true, downloadedAt: null });
+  expect(h.index().books[0]).not.toHaveProperty('openreadConfigPending');
   await engine.syncLibrary(rows, auditOpts);
+  expect(rows[0]?.openreadConfigPending).toBeUndefined();
   expect({
     failures: first.failures,
     bookCount: rows.length,
     pulled: localConfig.booknotes?.map((n) => n.id),
   }).toEqual({ failures: 1, bookCount: 1, pulled: ['peer'] });
+});
+
+test('conditional R2: a full browser cache cannot hide verified cloud books', async () => {
+  const h = auditProvider(makeLocalBook({ updatedAt: 200 }), auditRemote);
+  h.provider.list = async () => [
+    {
+      name: 'Old Title.epub',
+      path: '/Readest/books/h1/Old Title.epub',
+      isDirectory: false,
+      size: 100,
+    },
+  ];
+  let row: Book[] = [];
+  let quotaFull = true;
+  let localConfig: BookConfig = { updatedAt: 0, booknotes: [] };
+  const quota = () => new DOMException('browser storage full', 'QuotaExceededError');
+  const store = makeStore({
+    loadConfig: async () => localConfig,
+    saveBookCover: async () => {
+      if (quotaFull) throw quota();
+    },
+    saveBookConfig: async (_, config) => {
+      if (quotaFull) throw quota();
+      localConfig = config;
+    },
+    addBookToLibrary: async (book) => {
+      row = [book];
+    },
+    updateBookMetadata: async (book) => {
+      row = [book];
+    },
+  });
+  const first = await new FileSyncEngine(h.provider, store).syncLibrary([], auditOpts);
+  expect(first).toMatchObject({ failures: 1, booksAdded: 1 });
+  expect(row[0]).toMatchObject({
+    title: 'Old Title',
+    updatedAt: 200,
+    uploadedAt: expect.any(Number),
+    downloadedAt: null,
+    openreadConfigPending: true,
+  });
+  expect(h.index().books).toHaveLength(1);
+  expect(h.index().books[0]).not.toHaveProperty('openreadConfigPending');
+  expect(h.config().booknotes.map((n: BookNote) => n.id)).toEqual(['peer']);
+  // Model a browser restart with the device-local shelf cache persisted, but
+  // the per-book config still unavailable.
+  row = JSON.parse(JSON.stringify(row));
+  const second = await new FileSyncEngine(h.provider, store).syncLibrary(row, auditOpts);
+  expect(second.failures).toBe(1);
+  expect(row[0]?.openreadConfigPending).toBe(true);
+  quotaFull = false;
+  const third = await new FileSyncEngine(h.provider, store).syncLibrary(row, auditOpts);
+  expect(third.failures).toBe(0);
+  expect(row[0]?.openreadConfigPending).toBeUndefined();
+  expect(localConfig.booknotes?.map((n) => n.id)).toEqual(['peer']);
+  expect(h.index().books[0]?.updatedAt).toBe(200);
 });

@@ -1,7 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
-import { formatProgressPercent, getChapterTickFractions } from '@/utils/progress';
+import {
+  formatProgressPercent,
+  getChapterTickFractions,
+  isOpenReadFinishedLocation,
+} from '@/utils/progress';
 import type { TOCItem } from '@/libs/document';
 
 const toc = (href: string, subitems?: TOCItem[]): TOCItem =>
@@ -123,4 +127,13 @@ describe('formatProgressPercent', () => {
     expect(formatProgressPercent(0.5, 0, undefined)).toBe('');
     expect(formatProgressPercent(0.5, 0, 0)).toBe('');
   });
+});
+
+it('OpenRead only completes on a deliberate move at the actual last section', () => {
+  expect(isOpenReadFinishedLocation({ current: 2, total: 3 }, true, 'page')).toBe(true);
+  expect(isOpenReadFinishedLocation({ current: 2, total: 3 }, true, 'scroll')).toBe(true);
+  expect(isOpenReadFinishedLocation({ current: 1, total: 3 }, true, 'page')).toBe(false);
+  expect(isOpenReadFinishedLocation({ current: 2, total: 3 }, true, 'navigation')).toBe(false);
+  expect(isOpenReadFinishedLocation({ current: 2, total: 3 }, true, 'anchor')).toBe(false);
+  expect(isOpenReadFinishedLocation({ current: 2, total: 3 }, false, 'page')).toBe(false);
 });

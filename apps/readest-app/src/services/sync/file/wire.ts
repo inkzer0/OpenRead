@@ -189,6 +189,7 @@ const DEVICE_LOCAL_BOOK_FIELDS = [
   'coverImageUrl',
   'downloadedAt',
   'coverDownloadedAt',
+  'openreadConfigPending',
   'absDownloadedAt',
 ] as const satisfies readonly (keyof Book)[];
 

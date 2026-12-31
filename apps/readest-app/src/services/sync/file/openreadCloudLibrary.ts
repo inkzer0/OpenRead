@@ -284,6 +284,27 @@ export async function readOpenReadShelfBook(
   return book ? stripDeviceLocalFields(book) : undefined;
 }
 
+/** Offline book bodies are optional. Keep room for the small shelf and reading
+ * records even when the user opens many large cloud books in one session. */
+export async function canCacheOpenReadBody(
+  size: number,
+  estimate: (() => Promise<StorageEstimate>) | undefined = typeof navigator === 'undefined'
+    ? undefined
+    : navigator.storage?.estimate?.bind(navigator.storage),
+): Promise<boolean> {
+  if (!estimate) return true;
+  try {
+    const { usage, quota } = await estimate();
+    if (typeof usage !== 'number' || typeof quota !== 'number' || !Number.isFinite(quota))
+      return true;
+    const reserve = Math.max(16 * 1024 * 1024, quota * 0.1);
+    return usage + size <= quota - reserve;
+  } catch {
+    // Some browsers do not expose estimates. A cache write may still succeed.
+    return true;
+  }
+}
+
 /** Read the remote bytes without first writing them to a browser filesystem. */
 export async function openOpenReadBook(
   book: Book,

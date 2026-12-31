@@ -235,3 +235,17 @@ export function getChapterEndLocation(
   if (next && !next.location) return undefined;
   return Math.min(next?.location?.current ?? progress.pageinfo.total, progress.pageinfo.total);
 }
+
+/** Reflow estimates and automatic TOC jumps are not deliberate completion.
+ * Only a user page turn/scroll on the real final section may mark OpenRead
+ * finished; the caller also verifies that the layout is physically at end. */
+export const isOpenReadFinishedLocation = (
+  section: { current: number; total: number } | undefined,
+  atEnd: boolean,
+  reason: string | undefined,
+): boolean =>
+  !!section &&
+  section.total > 0 &&
+  section.current === section.total - 1 &&
+  atEnd &&
+  (reason === 'page' || reason === 'snap' || reason === 'scroll');

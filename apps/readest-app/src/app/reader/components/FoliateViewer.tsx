@@ -1,3 +1,4 @@
+import { isOpenReadFinishedLocation } from '@/utils/progress';
 import clsx from 'clsx';
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
@@ -404,7 +405,14 @@ const FoliateViewer: React.FC<{
     pendingRelocateRef.current = null;
     if (!event) return;
     const detail = event.detail;
-    const pageInfo = pageInfoAt(detail.location, viewRef.current?.renderer.atEnd || false);
+    const rendererAtEnd = viewRef.current?.renderer.atEnd || false;
+    const openRead = process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1';
+    const atEnd = !openRead
+      ? rendererAtEnd
+      : rendererAtEnd &&
+        detail.section?.total > 0 &&
+        detail.section.current === detail.section.total - 1;
+    const pageInfo = pageInfoAt(detail.location, atEnd);
     setProgress(
       bookKey,
       detail.cfi,
@@ -415,6 +423,7 @@ const FoliateViewer: React.FC<{
       detail.time,
       detail.range,
       detail.fraction,
+      isOpenReadFinishedLocation(detail.section, atEnd, detail.reason),
     );
     // Only the primary view keeps its pan, as only it keeps its location.
     const panX = getViewState(bookKey)?.isPrimary

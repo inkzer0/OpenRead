@@ -7,6 +7,7 @@ import { createOpenReadR2Provider } from '@/services/sync/file/openreadR2Provide
 import { FileSyncError } from '@/services/sync/file/provider';
 import {
   openOpenReadBook,
+  canCacheOpenReadBody,
   publishOpenReadBook,
   readOpenReadShelfBook,
 } from '@/services/sync/file/openreadCloudLibrary';
@@ -425,4 +426,17 @@ test('a queue replay detects a peer deletion after checking the existing body', 
     publishOpenReadBook(provider, shelf, book, file, null, { digest, recovering: true }),
   ).rejects.toMatchObject({ deletion: { hash: digest, deletedAt: 42 } });
   expect(shelf.pushLibraryIndex).not.toHaveBeenCalled();
+});
+
+test('optional book caches reserve browser space for the shelf and reading config', async () => {
+  const quota = 256 * 1024 * 1024;
+  const estimate = (usage: number) => async () => ({ usage, quota });
+  expect(await canCacheOpenReadBody(100_000_000, estimate(50_000_000))).toBe(true);
+  expect(await canCacheOpenReadBody(100_000_000, estimate(150_000_000))).toBe(false);
+  expect(await canCacheOpenReadBody(1_000_000, estimate(quota))).toBe(false);
+  expect(
+    await canCacheOpenReadBody(100_000_000, async () => {
+      throw new Error('Unsupported');
+    }),
+  ).toBe(true);
 });

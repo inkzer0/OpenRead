@@ -154,6 +154,8 @@ export interface Book {
   uploadedAt?: number | null;
   downloadedAt?: number | null;
   coverDownloadedAt?: number | null;
+  /** Device-local: the cloud shelf is visible, but its reading config still needs pulling. */
+  openreadConfigPending?: boolean;
   // Field-level LWW timestamp for the cover, so a page-turn that wins whole-row
   // LWW on updatedAt cannot clobber a cover edit (mirrors readingStatusUpdatedAt).
   coverUpdatedAt?: number | null;
