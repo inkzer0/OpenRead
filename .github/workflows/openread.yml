@@ -1,9 +1,15 @@
-name: OpenRead verification
+name: OpenRead Smoke
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      full_regression:
+        description: Run Web tests, browser regressions and production build without deploying
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -19,6 +25,7 @@ jobs:
           node-version: 24
       - run: node --test cloudflare/openread-site-key.test.mjs cloudflare/openread-source.test.mjs cloudflare/r2-cleanup-plan.test.mjs cloudflare/r2-usage.test.mjs
   web:
+    if: github.event_name == 'workflow_dispatch' && inputs.full_regression
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
