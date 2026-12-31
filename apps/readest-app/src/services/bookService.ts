@@ -482,15 +482,14 @@ export async function mergeBooks(
   const allCandidates = [book, ...duplicates];
   const configs: Array<{ book: Book; config: Partial<BookConfig> }> = [];
   for (const candidate of allCandidates) {
-    const configPath = getConfigFilename(candidate);
-    if (await fs.exists(configPath, 'Books')) {
-      try {
-        const str = (await fs.readFile(configPath, 'Books', 'text')) as string;
-        configs.push({ book: candidate, config: JSON.parse(str) });
-      } catch {
-        /* ignore corrupt configs */
-      }
+    const str = await readBookConfig(fs, candidate);
+    if (str === null) continue;
+    // Do not merge or remove a duplicate whose config could not be decoded.
+    const config = JSON.parse(str);
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      throw new Error('Invalid book config');
     }
+    configs.push({ book: candidate, config });
   }
 
   let mergedConfigData: string | undefined;
@@ -1303,6 +1302,13 @@ export async function resolveNativeBookFilePath(
   }
 }
 
+// A missing config is normal; an unreadable config must never become an empty one.
+async function readBookConfig(fs: FileSystem, book: Book): Promise<string | null> {
+  const path = getConfigFilename(book);
+  if (!(await fs.exists(path, 'Books'))) return null;
+  return (await fs.readFile(path, 'Books', 'text')) as string;
+}
+
 export async function loadBookConfig(
   fs: FileSystem,
   book: Book,
@@ -1312,15 +1318,8 @@ export async function loadBookConfig(
     ...settings.globalViewSettings,
     ...(FIXED_LAYOUT_FORMATS.has(book.format) ? DEFAULT_FIXED_LAYOUT_VIEW_SETTINGS : {}),
   };
-  try {
-    let str = '{}';
-    if (await fs.exists(getConfigFilename(book), 'Books')) {
-      str = (await fs.readFile(getConfigFilename(book), 'Books', 'text')) as string;
-    }
-    return deserializeConfig(str, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
-  } catch {
-    return deserializeConfig('{}', globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
-  }
+  const str = (await readBookConfig(fs, book)) ?? '{}';
+  return deserializeConfig(str, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
 }
 
 export async function saveBookConfig(

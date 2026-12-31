@@ -55,11 +55,15 @@ export const useProgressAutoSave = (bookKey: string) => {
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const saveBookConfig = useCallback(
-    debounce(() => {
-      setTimeout(() => {
-        void persistProgressRef.current();
-      }, 500);
-    }, 1000),
+    debounce(
+      () => {
+        setTimeout(() => {
+          void persistProgressRef.current();
+        }, 500);
+      },
+      1000,
+      { emitLast: true, maxWait: 5000 },
+    ),
     [],
   );
 

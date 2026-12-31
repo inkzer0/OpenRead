@@ -281,6 +281,8 @@ export class NativeFile extends File implements ClosableFile {
   }
 }
 
+const MAX_RANGE_LEN = 1024 * 1000;
+
 export class RemoteFile extends File implements ClosableFile {
   url: string;
   #fetch: typeof fetch;
@@ -423,7 +425,6 @@ export class RemoteFile extends File implements ClosableFile {
   // inclusive reading of the end: [start, end]
   async fetchRange(start: number, end: number): Promise<ArrayBuffer> {
     const rangeSize = end - start + 1;
-    const MAX_RANGE_LEN = 1024 * 1000;
 
     if (rangeSize > MAX_RANGE_LEN) {
       // The chunks are independent range requests; issue them with bounded
@@ -539,7 +540,6 @@ export class RemoteFile extends File implements ClosableFile {
   }
 
   override stream(): ReadableStream<Uint8Array<ArrayBuffer>> {
-    const CHUNK_SIZE = 1024 * 1024;
     let offset = 0;
 
     return new ReadableStream<Uint8Array<ArrayBuffer>>({
@@ -549,11 +549,18 @@ export class RemoteFile extends File implements ClosableFile {
           return;
         }
 
-        const end = Math.min(offset + CHUNK_SIZE, this.size);
-        const buffer = await this.fetchRange(offset, end - 1);
-
+        const end = Math.min(offset + MAX_RANGE_LEN, this.size) - 1;
+        // Avoid prefetch and slicing for a large file's sequential stream.
+        const buffer = offset === 0 && this.size <= MAX_RANGE_LEN
+          ? await this.fetchRange(0, end)
+          : await this.fetchRangePart(offset, end);
+        if (!buffer.byteLength) throw new Error('Unexpected end of file');
+        const wholeBook = offset === 0 && buffer.byteLength === this.size;
+        if (!wholeBook && buffer.byteLength > end - offset + 1) {
+          throw new Error('Range response too long');
+        }
         controller.enqueue(new Uint8Array(buffer));
-        offset = end;
+        offset += buffer.byteLength;
       },
     });
   }

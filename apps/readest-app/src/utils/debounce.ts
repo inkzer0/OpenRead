@@ -1,5 +1,6 @@
 interface DebounceOptions {
   emitLast?: boolean;
+  maxWait?: number;
 }
 
 /**
@@ -19,6 +20,7 @@ export const debounce = <T extends (...args: Parameters<T>) => void | Promise<vo
 } => {
   let timeout: ReturnType<typeof setTimeout> | null = null;
   let lastArgs: Parameters<T> | null = null;
+  let firstCallAt: number | null = null;
 
   const debounced = (...args: Parameters<T>): void => {
     lastArgs = args;
@@ -27,13 +29,18 @@ export const debounce = <T extends (...args: Parameters<T>) => void | Promise<vo
     }
 
     if (options.emitLast) {
+      const now = Date.now();
+      firstCallAt ??= now;
+      const wait = options.maxWait === undefined
+        ? delay
+        : Math.max(0, Math.min(delay, options.maxWait - (now - firstCallAt)));
       timeout = setTimeout(() => {
-        if (lastArgs) {
-          func(...(lastArgs as Parameters<T>));
-          lastArgs = null;
-        }
+        const args = lastArgs;
         timeout = null;
-      }, delay);
+        lastArgs = null;
+        firstCallAt = null;
+        if (args) func(...args);
+      }, wait);
     } else {
       timeout = setTimeout(() => {
         func(...args);
@@ -49,10 +56,10 @@ export const debounce = <T extends (...args: Parameters<T>) => void | Promise<vo
     if (timeout) {
       clearTimeout(timeout);
       timeout = null;
-      if (lastArgs) {
-        func(...(lastArgs as Parameters<T>));
-        lastArgs = null;
-      }
+      firstCallAt = null;
+      const args = lastArgs;
+      lastArgs = null;
+      if (args) func(...args);
     }
   };
 
@@ -64,6 +71,7 @@ export const debounce = <T extends (...args: Parameters<T>) => void | Promise<vo
       clearTimeout(timeout);
       timeout = null;
       lastArgs = null;
+      firstCallAt = null;
     }
   };
 

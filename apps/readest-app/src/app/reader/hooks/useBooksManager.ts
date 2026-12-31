@@ -73,7 +73,8 @@ const useBooksManager = () => {
     };
     const ready = (state: ReturnType<typeof useReaderStore.getState>) => {
       const vs = state.viewStates[bookKey];
-      return { done: !!vs?.error || (!!vs?.inited && !!vs?.view), ok: !!vs?.inited && !!vs?.view };
+      const ok = !!vs?.inited && !!vs?.view;
+      return { done: !vs || !!vs.error || ok, ok };
     };
     const initial = ready(useReaderStore.getState());
     if (initial.done) {
@@ -97,7 +98,7 @@ const useBooksManager = () => {
     const ready = (state: ReturnType<typeof useReaderStore.getState>) => {
       const vs = state.viewStates[bookKey];
       const ok = !!vs?.inited && !!vs?.view && !!state.getProgress(bookKey);
-      return { done: !!vs?.error || ok, ok };
+      return { done: !vs || !!vs.error || ok, ok };
     };
     const initial = ready(useReaderStore.getState());
     if (initial.done) {

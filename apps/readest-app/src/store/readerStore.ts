@@ -445,6 +445,12 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
 
       const isFixedLayout =
         bookDoc.rendition?.layout === 'pre-paginated' || FIXED_LAYOUT_FORMATS.has(book.format);
+      // Closing while the async load is pending must not recreate a view.
+      if (!get().viewStates[key]) {
+        const currentDoc = useBookDataStore.getState().booksData[id]?.bookDoc;
+        if (bookDoc !== bookData?.bookDoc && bookDoc !== currentDoc) await bookDoc.destroy?.();
+        return;
+      }
       const newBookData: BookData = { id, book, file, config, bookDoc, docFormat, isFixedLayout };
       useBookDataStore.setState((state) => ({
         booksData: {
@@ -479,6 +485,7 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       }));
     } catch (error) {
       console.error(error);
+      if (!get().viewStates[key]) return;
       set((state) => ({
         viewStates: {
           ...state.viewStates,
