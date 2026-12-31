@@ -474,3 +474,77 @@ describe('FileSyncEngine field-only edits (#6414)', () => {
     expect(loadBookCover).toHaveBeenCalled();
   });
 });
+
+test.each([
+  ['read', false],
+  ['write', false],
+  ['read', true],
+  ['write', true],
+] as const)('OpenRead retries after temporary config %s failure (conditional=%s)', async (failure, conditional) => {
+  const local = makeLocalBook({ updatedAt: 100 });
+  const remote = makeLocalBook({ updatedAt: 200, title: 'Updated peer' });
+  const remoteConfig = makeRemoteConfig({
+    config: { updatedAt: 200, location: 'epubcfi(/6/4)' },
+    booknotes: [makeNote('peer', 200)],
+  });
+  const capture: { index?: RemoteLibraryIndex | null } = {};
+  const provider = makeProvider(makeRemoteIndex(remote), remoteConfig, capture);
+  if (conditional) {
+    let etag = 'v1';
+    let remoteIndex = makeRemoteIndex(remote);
+    provider.head = async (path) => (path.endsWith('library.json') ? { etag } : null);
+    provider.readText = async (path) =>
+      path.endsWith('library.json')
+        ? JSON.stringify(remoteIndex)
+        : path.endsWith('config.json')
+          ? JSON.stringify(remoteConfig)
+          : null;
+    provider.readVersionedText = async (path) => ({
+      text: await provider.readText(path),
+      etag,
+      conditional: true,
+    });
+    provider.writeVersionedText = async (path, body, expected) => {
+      expect(expected).toBe(etag);
+      if (path.endsWith('library.json')) {
+        remoteIndex = JSON.parse(body);
+        capture.index = remoteIndex;
+        etag += 'x';
+      }
+    };
+  }
+  const read = vi.fn(
+    async (): Promise<BookConfig> => ({ updatedAt: 100, booknotes: [makeNote('local', 100)] }),
+  );
+  const save = vi.fn(async (_book: Book, _config: BookConfig) => {});
+  if (failure === 'read') read.mockRejectedValueOnce(new Error('temporary IndexedDB read failure'));
+  else save.mockRejectedValueOnce(new Error('temporary IndexedDB write failure'));
+  let row = local;
+  const store = makeStore({
+    loadConfig: read,
+    saveBookConfig: save,
+    updateBookMetadata: async (b) => {
+      row = b;
+    },
+  });
+  const engine = new FileSyncEngine(provider, store);
+  const opts = {
+    strategy: 'silent' as const,
+    syncBooks: true,
+    indexedBooksOnly: true,
+    deviceId: 'pc',
+  };
+  const first = await engine.syncLibrary([row], opts);
+  expect(row.updatedAt).toBe(100);
+  expect(first.failures).toBe(1);
+  expect(capture.index?.books[0]?.updatedAt ?? 200).toBe(200);
+  const second = await engine.syncLibrary([row], opts);
+  expect(row.updatedAt).toBe(200);
+  expect(second.failures).toBe(0);
+  expect(
+    save.mock.calls
+      .at(-1)?.[1]
+      .booknotes?.map((n) => n.id)
+      .sort(),
+  ).toEqual(['local', 'peer']);
+});

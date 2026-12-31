@@ -930,6 +930,20 @@ export class FileSyncEngine {
             } catch (e) {
               noteAbort(e);
               console.warn('file sync: metadata config pull failed', rb.hash, e);
+              if (options.indexedBooksOnly) {
+                // The remote shelf clock is also the config pull cursor. Keep
+                // the older local clock until the configuration is durable,
+                // and retain the confirmed remote row when publishing the index.
+                failedConfigHashes.add(rb.hash);
+                result.failures += 1;
+                result.failedBooks.push({
+                  hash: rb.hash,
+                  title: rb.title || rb.hash,
+                  phase: 'download',
+                  reason: formatFailureReason(e),
+                });
+                return;
+              }
             }
           }
           try {
@@ -1339,6 +1353,7 @@ export class FileSyncEngine {
       (b) =>
         !isEffectivelyDeleted(b) &&
         !addedHashes.has(b.hash) &&
+        !failedConfigHashes.has(b.hash) &&
         (configChanged(b) || needsFilePush(b)),
     );
     result.totalBooks = booksToPush.length;
