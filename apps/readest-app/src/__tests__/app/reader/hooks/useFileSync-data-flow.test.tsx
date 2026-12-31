@@ -161,6 +161,23 @@ describe('useFileSync data flow', () => {
     );
   }, 10000);
 
+  test('pulls again after a failed initial OpenRead pull before publishing first position', async () => {
+    vi.stubEnv('NEXT_PUBLIC_OPENREAD_WORKERS', '1');
+    h.readBookConfig.mockRejectedValue(new Error('offline'));
+    renderHook(() => useFileSync('k'));
+    await waitFor(() =>
+      expect(readFlowState().entries.find((e) => e.direction === 'pull' && e.error)).toBeDefined(),
+    );
+    expect(h.pushBookConfig).not.toHaveBeenCalled();
+    h.readBookConfig.mockClear().mockResolvedValue(null);
+    window.dispatchEvent(new Event('online'));
+    await waitFor(() => expect(h.readBookConfig).toHaveBeenCalled());
+    await waitFor(() => expect(h.pushBookConfig).toHaveBeenCalled());
+    expect(h.readBookConfig.mock.invocationCallOrder[0]!).toBeLessThan(
+      h.pushBookConfig.mock.invocationCallOrder[0]!,
+    );
+  });
+
   test.each([
     ['webdav', '0'],
     ['openreadR2', '1'],

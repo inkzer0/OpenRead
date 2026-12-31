@@ -1509,7 +1509,7 @@ diff --git a/paginator.js b/paginator.js
 +                anchor: turn < 0 ? () => 1 : () => 0,
              }))
          }
-+        if (this.columnCount > 1 && !this.scrolled && (dir === -1 || this.#hasPageToLoad(page))) {
++        if (this.columnCount > 1 && !this.scrolled && (dir === -1 || (page < Math.round(Math.abs(interruptedTarget ?? this.#scrollBounds[0]) / this.size) && this.#hasPageToLoad(page)))) {
 +            if (this.#vertical) this.#settleDrag(true)
 +            const count = this.#goToCount
 +            return this.#loadSpreadBefore().then(async () => {

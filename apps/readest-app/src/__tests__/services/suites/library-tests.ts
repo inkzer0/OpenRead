@@ -79,15 +79,51 @@ export function libraryTests(getService: () => AppService) {
       expect(loaded[0]!.hash).toBe('good');
     });
 
-    it('should return empty array when both main and backup are corrupted', async () => {
+    it('preserves both library files when neither can be read', async () => {
       const service = getService();
       await service.saveLibraryBooks([makeBook()]);
-
       await service.writeFile('library.json', 'Books', 'bad');
       await service.writeFile('library.json.bak', 'Books', 'bad');
+      await expect(service.loadLibraryBooks()).rejects.toThrow('Unable to read valid');
+      await expect(service.saveLibraryBooks([makeBook({ hash: 'new' })])).rejects.toThrow(
+        'Unable to read valid',
+      );
+      expect(await service.readFile('library.json', 'Books', 'text')).toBe('bad');
+      expect(await service.readFile('library.json.bak', 'Books', 'text')).toBe('bad');
+    });
 
-      const loaded = await service.loadLibraryBooks();
-      expect(loaded).toEqual([]);
+    it('rejects a valid JSON object that is not a library', async () => {
+      const service = getService();
+      await service.writeFile('library.json', 'Books', '{}');
+      await expect(service.saveLibraryBooks([makeBook()])).rejects.toThrow('Unable to read valid');
+      expect(await service.readFile('library.json', 'Books', 'text')).toBe('{}');
+    });
+
+    it('does not undo concurrent edits or deletions during a restore', async () => {
+      const service = getService();
+      const first = makeBook({ hash: 'first' });
+      const second = makeBook({ hash: 'second' });
+      const untouched = makeBook({ hash: 'untouched' });
+      await service.saveLibraryBooks([first, second, untouched]);
+      const snapshot = new Map([first, second, untouched].map((book) => [book.hash, book]));
+      await service.saveLibraryBooks([
+        { ...first, title: 'Edited in another tab', updatedAt: 3000 },
+        { ...second, deletedAt: 3000, updatedAt: 3000 },
+      ]);
+      await service.saveLibraryBooks(
+        [
+          { ...first, title: 'Backup title', author: 'Backup author', updatedAt: 4000 },
+          { ...second, updatedAt: 4000 },
+        ],
+        { restoreBase: snapshot },
+      );
+      const byHash = new Map((await service.loadLibraryBooks()).map((book) => [book.hash, book]));
+      expect(byHash.get('first')).toMatchObject({
+        title: 'Edited in another tab',
+        author: 'Backup author',
+      });
+      expect(byHash.get('second')?.deletedAt).toBe(3000);
+      expect(byHash.get('untouched')?.title).toBe(untouched.title);
     });
 
     it('should overwrite (and shrink) the library only when replace is set', async () => {

@@ -1,0 +1,53 @@
+// @vitest-environment node
+import { describe, expect, it, vi } from 'vitest';
+import { saveBookConfig } from '@/services/bookService';
+import type { Book, BookConfig, BookNote } from '@/types/book';
+import type { FileSystem } from '@/types/system';
+
+const book = {
+  hash: 'fixture',
+  format: 'EPUB',
+  title: 'Fixture',
+  author: 'Test',
+  createdAt: 1,
+  updatedAt: 1,
+} satisfies Book;
+
+const note = (id: string, updatedAt: number, deletedAt?: number): BookNote => ({
+  id, bookHash: book.hash, type: 'annotation', cfi: 'epubcfi(/6/2)',
+  text: id, note: '', createdAt: 1, updatedAt, deletedAt,
+});
+
+function disk(initial: string) {
+  let value = initial;
+  const writeFile = vi.fn(async (_path: string, _base: string, content: string) => {
+    value = content;
+  });
+  return {
+    fs: { exists: async () => true, readFile: async () => value, writeFile } as unknown as FileSystem,
+    read: () => JSON.parse(value) as BookConfig,
+    writeFile,
+  };
+}
+
+describe('OpenRead local config merge', () => {
+  it('merges separate notes while retaining the newest reading position and tombstones', async () => {
+    const stored = disk(JSON.stringify({
+      schemaVersion: 2, updatedAt: 20, location: 'newer', progress: [20, 100],
+      readingProgressUpdatedAt: 20, booknotes: [note('peer', 20), note('deleted', 20, 20)],
+    }));
+    await saveBookConfig(stored.fs, book, {
+      updatedAt: 30, location: 'older', progress: [5, 100],
+      readingProgressUpdatedAt: 5, booknotes: [note('mine', 30), note('deleted', 5)],
+    }, undefined, true);
+    expect(stored.read()).toMatchObject({ location: 'newer', progress: [20, 100], readingProgressUpdatedAt: 20 });
+    expect(stored.read().booknotes?.map((n) => n.id).sort()).toEqual(['deleted', 'mine', 'peer']);
+    expect(stored.read().booknotes?.find((n) => n.id === 'deleted')?.deletedAt).toBe(20);
+  });
+
+  it('does not overwrite an invalid stored config', async () => {
+    const stored = disk('{broken');
+    await expect(saveBookConfig(stored.fs, book, { updatedAt: 1 }, undefined, true)).rejects.toThrow();
+    expect(stored.writeFile).not.toHaveBeenCalled();
+  });
+});

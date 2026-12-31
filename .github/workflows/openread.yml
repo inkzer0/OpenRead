@@ -1,21 +1,62 @@
-name: OpenRead Smoke
+name: OpenRead verification
 on:
   push:
-    branches: [main]
+    branches: [main, 'adapt/upstream-*']
   pull_request:
     branches: [main]
 permissions:
   contents: read
 jobs:
-  smoke:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-      # Cloudflare handles the site build and deployment.
-      - run: node --test cloudflare/openread-site-key.test.mjs
+      - run: node --test cloudflare/*.test.mjs
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Prepare the exact production dependencies and backports
+        run: |
+          node scripts/prepare-openread-sources.mjs
+          node scripts/prepare-openread-sources.mjs
+          git -C packages/foliate-js apply --reverse --check "$PWD/patches/foliate-2026-12-reading.patch"
+          pnpm --filter @readest/readest-app... install --frozen-lockfile
+          pnpm --filter @readest/readest-app setup-vendors
+      - name: Type check
+        working-directory: apps/readest-app
+        run: pnpm exec tsc --noEmit
+      - name: Web unit tests
+        working-directory: apps/readest-app
+        run: pnpm test:pr:web:unit
+      - name: Install browser test engines
+        working-directory: apps/readest-app
+        run: pnpm exec playwright install --with-deps chromium webkit
+      - name: Chromium browser tests
+        working-directory: apps/readest-app
+        run: pnpm test:browser
+      - name: WebKit reader regressions
+        working-directory: apps/readest-app
+        run: pnpm test:browser:webkit src/__tests__/document
+      - name: Production OpenRead build (no deployment)
+        env:
+          GOMEMLIMIT: 2450MiB
+          GOMAXPROCS: 2
+          UV_THREADPOOL_SIZE: 2
+          RAYON_NUM_THREADS: 2
+          NODE_OPTIONS: --max-old-space-size=3000
+        run: pnpm --filter @readest/readest-app build:openread
