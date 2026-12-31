@@ -1,4 +1,14 @@
-import { FileSystem, BaseDir, AppPlatform, ResolvedPath, FileItem } from '@/types/system';
+import {
+  FileSystem,
+  BaseDir,
+  AppPlatform,
+  ResolvedPath,
+  FileItem,
+  SaveLibraryBooksOptions,
+} from '@/types/system';
+import type { Book, BookConfig } from '@/types/book';
+import type { SystemSettings } from '@/types/settings';
+import { saveBookConfig as saveMergedBookConfig } from './bookService';
 import { DatabaseOpts, DatabaseService } from '@/types/database';
 import { SchemaType } from '@/services/database/migrate';
 import { getOSPlatform, isValidURL } from '@/utils/misc';
@@ -41,8 +51,12 @@ const resolvePath = (path: string, base: BaseDir): ResolvedPath => {
 const dbName = 'AppFileSystem';
 const dbVersion = 1;
 
-async function openIndexedDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+// Share the pending connection across concurrent reads and writes.
+let connection: Promise<IDBDatabase> | undefined;
+
+function openIndexedDB(): Promise<IDBDatabase> {
+  if (connection) return connection;
+  const opening = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(dbName, dbVersion);
 
     request.onupgradeneeded = () => {
@@ -52,8 +66,41 @@ async function openIndexedDB(): Promise<IDBDatabase> {
       }
     };
 
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      const release = () => {
+        if (connection === opening) connection = undefined;
+      };
+      db.onclose = release;
+      db.onversionchange = () => {
+        release();
+        db.close();
+      };
+      resolve(db);
+    };
     request.onerror = () => reject(request.error);
+  });
+  connection = opening;
+  opening.catch(() => {
+    if (connection === opening) connection = undefined;
+  });
+  return opening;
+}
+
+async function updateStoredFiles(write: (store: IDBObjectStore) => void) {
+  const db = await openIndexedDB();
+  return new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction('files', 'readwrite');
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () =>
+      reject(transaction.error ?? new DOMException('Transaction aborted', 'AbortError'));
+    write(transaction.objectStore('files'));
+  });
+}
+
+function deleteStoredFiles(...keys: (string | IDBKeyRange)[]) {
+  return updateStoredFiles((store) => {
+    for (const key of keys) store.delete(key);
   });
 }
 
@@ -107,13 +154,16 @@ const indexedDBFileSystem: FileSystem = {
       const store = transaction.objectStore('files');
       const getRequest = store.get(srcFp);
 
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () =>
+        reject(transaction.error ?? new DOMException('Transaction aborted', 'AbortError'));
       getRequest.onsuccess = () => {
         const data = getRequest.result;
         if (data) {
           store.put({ path: dstFp, content: data.content });
-          resolve();
         } else {
           reject(new Error(`File not found: ${srcFp}`));
+          transaction.abort();
         }
       };
 
@@ -129,12 +179,12 @@ const indexedDBFileSystem: FileSystem = {
       const store = transaction.objectStore('files');
       const request = store.get(fp);
 
-      request.onsuccess = async () => {
+      request.onsuccess = () => {
         if (request.result) {
           const content = request.result.content;
           if (mode === 'text') {
             if (content instanceof Blob) {
-              resolve(await content.text());
+              content.text().then(resolve, reject);
             } else if (content instanceof ArrayBuffer) {
               resolve(new TextDecoder().decode(content));
             } else {
@@ -142,8 +192,7 @@ const indexedDBFileSystem: FileSystem = {
             }
           } else {
             if (content instanceof Blob) {
-              const arrayBuffer = await content.arrayBuffer();
-              resolve(arrayBuffer);
+              content.arrayBuffer().then(resolve, reject);
             } else if (content instanceof ArrayBuffer) {
               resolve(content);
             } else if (typeof content === 'string') {
@@ -158,63 +207,27 @@ const indexedDBFileSystem: FileSystem = {
       };
 
       request.onerror = () => reject(request.error);
+      transaction.onabort = () =>
+        reject(transaction.error ?? new DOMException('Transaction aborted', 'AbortError'));
     });
   },
   async writeFile(path: string, base: BaseDir, content: string | ArrayBuffer | File) {
     const { fp } = this.resolvePath(path, base);
-    const db = await openIndexedDB();
-
-    if (content instanceof File) {
-      content = await content.arrayBuffer();
-    }
-    return new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction('files', 'readwrite');
-      const store = transaction.objectStore('files');
-
-      store.put({ path: fp, content });
-
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error);
-    });
+    const data = content instanceof File ? await content.arrayBuffer() : content;
+    return updateStoredFiles((store) => store.put({ path: fp, content: data }));
   },
-  async removeFile(path: string, base: BaseDir) {
-    const { fp } = this.resolvePath(path, base);
-    const db = await openIndexedDB();
-
-    return new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction('files', 'readwrite');
-      const store = transaction.objectStore('files');
-
-      store.delete(fp);
-
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error);
-    });
+  removeFile(path: string, base: BaseDir) {
+    return deleteStoredFiles(this.resolvePath(path, base).fp);
   },
   async createDir(path: string, base: BaseDir) {
     return await this.writeFile(path, base, '');
   },
-  async removeDir(path: string, base: BaseDir) {
+  removeDir(path: string, base: BaseDir) {
     const { fp } = this.resolvePath(path, base);
-    const db = await openIndexedDB();
-
-    return new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction('files', 'readwrite');
-      const store = transaction.objectStore('files');
-      const request = store.getAll();
-
-      request.onsuccess = () => {
-        const files = request.result as { path: string }[];
-        files.forEach((file) => {
-          if (file.path.startsWith(fp)) {
-            store.delete(file.path);
-          }
-        });
-      };
-
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error);
-    });
+    if (!fp) return deleteStoredFiles(IDBKeyRange.lowerBound(''));
+    const dir = fp.replace(/\/$/, '');
+    // Delete only this directory marker and descendants, never a sibling prefix.
+    return deleteStoredFiles(dir, IDBKeyRange.bound(`${dir}/`, `${dir}0`, false, true));
   },
   async readDir(path: string, base: BaseDir) {
     const { fp } = this.resolvePath(path, base);
@@ -257,11 +270,11 @@ const indexedDBFileSystem: FileSystem = {
 
     return new Promise<boolean>((resolve, reject) => {
       const transaction = db.transaction('files', 'readonly');
-      const store = transaction.objectStore('files');
-      const request = store.get(fp);
-
-      request.onsuccess = () => resolve(!!request.result);
+      const request = transaction.objectStore('files').getKey(fp);
+      request.onsuccess = () => resolve(request.result !== undefined);
       request.onerror = () => reject(request.error);
+      transaction.onabort = () =>
+        reject(transaction.error ?? new DOMException('Transaction aborted', 'AbortError'));
     });
   },
   async stats(path: string, base: BaseDir) {
@@ -311,11 +324,18 @@ const indexedDBFileSystem: FileSystem = {
 let opfsRoot: Promise<FileSystemDirectoryHandle | null> | undefined;
 const getOpfsRoot = () =>
   (opfsRoot ??= (async () => {
-    try {
-      if (!('createWritable' in FileSystemFileHandle.prototype)) return null;
-      return await navigator.storage.getDirectory();
-    } catch {
+    if (
+      typeof FileSystemFileHandle === 'undefined' ||
+      !('createWritable' in FileSystemFileHandle.prototype) ||
+      !navigator.storage?.getDirectory
+    )
       return null;
+    try {
+      return await navigator.storage.getDirectory();
+    } catch (error) {
+      opfsRoot = undefined;
+      if ((error as DOMException).name === 'NotSupportedError') return null;
+      throw error;
     }
   })());
 
@@ -342,8 +362,12 @@ const getOpfsEntry = async (fp: string) => {
   if (!root || !name) return null;
   try {
     const dir = await getOpfsDir(root, segments);
-    return await dir.getFileHandle(name).catch(() => dir.getDirectoryHandle(name));
-  } catch {
+    return await dir.getFileHandle(name).catch((error) => {
+      if (error.name !== 'TypeMismatchError') throw error;
+      return dir.getDirectoryHandle(name);
+    });
+  } catch (error) {
+    if ((error as DOMException).name !== 'NotFoundError') throw error;
     return null;
   }
 };
@@ -391,19 +415,30 @@ const writeWebFile = async (path: string, base: BaseDir, content: string | Array
   // would otherwise delete the file another write just saved there.
   await navigator.locks.request(`opfs:${fp}`, async () => {
     const dir = await getOpfsDir(root, segments, true);
-    const existed = await dir.getFileHandle(name).then(
-      () => true,
-      () => false,
-    );
-    const handle = await dir.getFileHandle(name, { create: true });
+    const existing = await dir.getFileHandle(name).catch((error) => {
+      if (error.name !== 'NotFoundError') throw error;
+    });
+    const handle = existing ?? (await dir.getFileHandle(name, { create: true }));
     try {
       // A File streams from disk, and a RemoteFile has its bytes only in stream().
       // The writable replaces the old file only once it closes.
-      const source = content instanceof File ? content.stream() : new Blob([content]).stream();
-      await source.pipeTo(await handle.createWritable());
+      const localFile = content instanceof File && content.stream === File.prototype.stream;
+      if (localFile && navigator.userAgent.includes('Chrome/')) {
+        const writable = await handle.createWritable();
+        try {
+          await writable.write(content);
+          await writable.close();
+        } catch (error) {
+          await writable.abort().catch(() => undefined);
+          throw error;
+        }
+      } else {
+        const source = content instanceof File ? content.stream() : new Blob([content]).stream();
+        await source.pipeTo(await handle.createWritable());
+      }
     } catch (error) {
       // An empty new file would pass exists() and hide a copy in IndexedDB.
-      if (!existed) await removeEntryWhenUnlocked(dir, name);
+      if (!existing) await removeEntryWhenUnlocked(dir, name);
       throw error;
     }
   });
@@ -450,8 +485,10 @@ const webFileSystem: FileSystem = {
     }
     const entry = await getOpfsEntry(fp);
     if (entry?.kind === 'file') {
-      const file = await entry.getFile();
-      return mode === 'text' ? file.text() : file.arrayBuffer();
+      return navigator.locks.request(`opfs:${fp}`, { mode: 'shared' }, async () => {
+        const file = await entry.getFile();
+        return mode === 'text' ? file.text() : file.arrayBuffer();
+      });
     }
     return indexedDBFileSystem.readFile(path, base, mode);
   },
@@ -492,10 +529,9 @@ const webFileSystem: FileSystem = {
     return files.concat(saved.filter((file) => !paths.has(file.path)));
   },
   async exists(path: string, base: BaseDir) {
-    return (
-      !!(await getOpfsEntry(this.resolvePath(path, base).fp)) ||
-      indexedDBFileSystem.exists(path, base)
-    );
+    const fp = this.resolvePath(path, base).fp;
+    if (isOpenReadSidecar(fp) && (await indexedDBFileSystem.exists(path, base))) return true;
+    return !!(await getOpfsEntry(fp)) || indexedDBFileSystem.exists(path, base);
   },
   async stats(path: string, base: BaseDir) {
     const entry = await getOpfsEntry(this.resolvePath(path, base).fp);
@@ -537,6 +573,27 @@ export class WebAppService extends BaseAppService {
     } catch (error) {
       console.error('Failed to run migrations:', error);
     }
+  }
+
+  // Serialize the whole read/merge/write, not individual file writes.
+  override async saveLibraryBooks(books: Book[], options?: SaveLibraryBooksOptions) {
+    if (!navigator.locks) return super.saveLibraryBooks(books, options);
+    return navigator.locks.request('openread:library-json', () =>
+      super.saveLibraryBooks(books, options),
+    );
+  }
+
+  override async saveBookConfig(book: Book, config: BookConfig, settings?: SystemSettings) {
+    if (process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] !== '1') {
+      return super.saveBookConfig(book, config, settings);
+    }
+    const save = () => saveMergedBookConfig(this.fs, book, config, settings, true);
+    return navigator.locks ? navigator.locks.request(`openread:config:${book.hash}`, save) : save();
+  }
+
+  override async loadLibraryBooks() {
+    if (!navigator.locks) return super.loadLibraryBooks();
+    return navigator.locks.request('openread:library-json', () => super.loadLibraryBooks());
   }
 
   override resolvePath(fp: string, base: BaseDir): ResolvedPath {

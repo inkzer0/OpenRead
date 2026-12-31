@@ -1,3 +1,4 @@
+import { incomingNoteWins } from '@/utils/booknoteStamp';
 import { SystemSettings } from '@/types/settings';
 import { FileSystem, AppPlatform, BaseDir, OsPlatform } from '@/types/system';
 import {
@@ -49,6 +50,8 @@ import { TxtToEpubConverter } from '@/utils/txt';
 import { svg2png } from '@/utils/svg';
 import { normalizeMetadataIsbn } from '@/utils/isbn';
 import { BookFileNotFoundError } from './errors';
+import { mergeNotes } from './sync/file/merge';
+import { unifyAnnotations } from '@/utils/booknoteMigration';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import {
   isBookFileContentSource,
@@ -482,15 +485,10 @@ export async function mergeBooks(
   const allCandidates = [book, ...duplicates];
   const configs: Array<{ book: Book; config: Partial<BookConfig> }> = [];
   for (const candidate of allCandidates) {
-    const configPath = getConfigFilename(candidate);
-    if (await fs.exists(configPath, 'Books')) {
-      try {
-        const str = (await fs.readFile(configPath, 'Books', 'text')) as string;
-        configs.push({ book: candidate, config: JSON.parse(str) });
-      } catch {
-        /* ignore corrupt configs */
-      }
-    }
+    const str = await readBookConfig(fs, candidate);
+    if (str === null) continue;
+    // Do not merge or remove a duplicate whose config could not be decoded.
+    configs.push({ book: candidate, config: JSON.parse(str) });
   }
 
   let mergedConfigData: string | undefined;
@@ -507,7 +505,7 @@ export async function mergeBooks(
     for (const { config } of configs) {
       for (const note of config.booknotes ?? []) {
         const existing = noteMap.get(note.id);
-        if (!existing || (note.updatedAt || 0) > (existing.updatedAt || 0)) {
+        if (!existing || incomingNoteWins(existing, note)) {
           noteMap.set(note.id, note);
         }
       }
@@ -1303,6 +1301,18 @@ export async function resolveNativeBookFilePath(
   }
 }
 
+// A missing config is normal; an unreadable config must never become an empty one.
+async function readBookConfig(fs: FileSystem, book: Book): Promise<string | null> {
+  const path = getConfigFilename(book);
+  if (!(await fs.exists(path, 'Books'))) return null;
+  const content = (await fs.readFile(path, 'Books', 'text')) as string;
+  const config = JSON.parse(content);
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error('Invalid book config');
+  }
+  return content;
+}
+
 export async function loadBookConfig(
   fs: FileSystem,
   book: Book,
@@ -1312,15 +1322,8 @@ export async function loadBookConfig(
     ...settings.globalViewSettings,
     ...(FIXED_LAYOUT_FORMATS.has(book.format) ? DEFAULT_FIXED_LAYOUT_VIEW_SETTINGS : {}),
   };
-  try {
-    let str = '{}';
-    if (await fs.exists(getConfigFilename(book), 'Books')) {
-      str = (await fs.readFile(getConfigFilename(book), 'Books', 'text')) as string;
-    }
-    return deserializeConfig(str, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
-  } catch {
-    return deserializeConfig('{}', globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
-  }
+  const str = (await readBookConfig(fs, book)) ?? '{}';
+  return deserializeConfig(str, globalViewSettings, DEFAULT_BOOK_SEARCH_CONFIG);
 }
 
 export async function saveBookConfig(
@@ -1328,7 +1331,39 @@ export async function saveBookConfig(
   book: Book,
   config: BookConfig,
   settings?: SystemSettings,
+  mergeLocal = false,
 ): Promise<void> {
+  // WebAppService holds a per-book lock around this read/merge/write.
+  if (mergeLocal) {
+    const stored = await readBookConfig(fs, book);
+    if (stored !== null) {
+      const disk = JSON.parse(stored) as BookConfig;
+      // Merge first: migrating an old disk snapshot stamps it with the
+      // current time, which must not make its old note win over a live edit.
+      const merged = mergeNotes(config.booknotes ?? [], disk.booknotes ?? []);
+      const notes = (disk.schemaVersion ?? 0) < 2 ? unifyAnnotations(merged) : merged;
+      const incomingClock =
+        config.readingProgressUpdatedAt ?? (config.location ? (config.updatedAt ?? 0) : 0);
+      const diskClock =
+        disk.readingProgressUpdatedAt ?? (disk.location ? (disk.updatedAt ?? 0) : 0);
+      const keepDiskPosition = !!disk.location && (!config.location || diskClock >= incomingClock);
+      config = {
+        ...config,
+        booknotes: notes,
+        ...((disk.viewSettingsUpdatedAt ?? 0) > (config.viewSettingsUpdatedAt ?? 0)
+          ? { viewSettings: disk.viewSettings, viewSettingsUpdatedAt: disk.viewSettingsUpdatedAt }
+          : {}),
+        ...(keepDiskPosition
+          ? {
+              location: disk.location,
+              progress: disk.progress,
+              xpointer: disk.xpointer,
+              readingProgressUpdatedAt: diskClock,
+            }
+          : {}),
+      };
+    }
+  }
   let serializedConfig: string;
   if (settings) {
     const globalViewSettings = {

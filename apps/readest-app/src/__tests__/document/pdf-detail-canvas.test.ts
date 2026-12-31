@@ -323,6 +323,8 @@ describe('PDF detail canvas (#7100)', () => {
   it('cancels a pending detail crop when the page starts moving', async () => {
     vi.useFakeTimers();
     const { doc, host, scroll } = await setup({ dpr: 3, userAgent: IPHONE_UA });
+    const previous = canvases(doc);
+    const clip = previous[0]!.style.clipPath;
     let finish!: () => void;
     const cancel = vi.fn();
     nextRender = {
@@ -340,8 +342,10 @@ describe('PDF detail canvas (#7100)', () => {
     ).toHaveBeenCalledOnce();
     finish();
     await vi.advanceTimersByTimeAsync(200);
-    expect(canvases(doc)).toHaveLength(1);
-    expect(canvases(doc)[0]!.style.clipPath).toBe('');
+    // The last completed crop stays visible until its replacement is ready.
+    expect(canvases(doc)).toHaveLength(previous.length);
+    expect(canvases(doc)[1]).toBe(previous[1]);
+    expect(canvases(doc)[0]!.style.clipPath).toBe(clip);
     delete host.dataset['pageTurnView'];
     await vi.advanceTimersByTimeAsync(200);
     expect(canvases(doc)).toHaveLength(2);

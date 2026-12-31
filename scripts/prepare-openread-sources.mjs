@@ -70,3 +70,23 @@ for (const [path, repository, commit] of sources) {
     prepareSnapshotSource(path, repository, commit);
   }
 }
+
+// OpenRead-only backports against the pinned Foliate revision. Do not advance
+// the dependency or write to the upstream repository. A repeated build is safe.
+const foliate = join(root, 'packages/foliate-js');
+const foliatePatches = ['foliate-2026-12-reading.patch'];
+if (git(foliate, ['rev-parse', 'HEAD'], true).trim() !== sources[0][2]) {
+  throw new Error('OpenRead Foliate patches need review for this revision');
+}
+for (const name of foliatePatches) {
+  const patch = join(root, 'patches', name);
+  try {
+    execFileSync('git', ['apply', '--reverse', '--check', patch], {
+      cwd: foliate, stdio: 'ignore',
+    });
+    continue;
+  } catch {
+    git(foliate, ['apply', '--check', patch]);
+    git(foliate, ['apply', patch]);
+  }
+}

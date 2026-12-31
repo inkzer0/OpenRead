@@ -263,6 +263,9 @@ class TransferManager {
 
     const store = useTransferStore.getState();
 
+    const upload = store.getTransferByBookHash(book.hash, 'upload');
+    if (upload) this.cancelTransfer(upload.id);
+
     const existing = store.getTransferByBookHash(book.hash, 'delete');
     if (existing) {
       return existing.id;
@@ -667,25 +670,38 @@ class TransferManager {
   ): Promise<void> {
     const _ = this._!;
     const library = this.getLibrary!();
-    const book = library.find((b) => b.hash === transfer.bookHash);
+    const before = library.find((b) => b.hash === transfer.bookHash);
 
-    if (!book) {
+    if (!before) {
       throw new Error(_('Book not found in library'));
     }
+    if (before.deletedAt && transfer.type === 'download') {
+      this.cancelTransfer(transfer.id);
+      return;
+    }
+    const book = { ...before };
+    const original = { ...before };
 
     if (book.format === 'ABS' && transfer.type === 'download') {
       const { downloadAbsForOffline } = await import('@/services/audiobookshelf/offline');
       await downloadAbsForOffline(this.appService!, book, progressHandler, abortController.signal);
       if (abortController.signal.aborted) return;
       book.absDownloadedAt = Date.now();
-      await this.updateBook!(book);
+      await this.saveTransferFields(original, book, ['absDownloadedAt']);
       return;
     }
 
     if (transfer.type === 'upload') {
       await this.appService!.uploadBook(book, progressHandler);
+      if (abortController.signal.aborted) return;
       book.uploadedAt = Date.now();
-      await this.updateBook!(book);
+      await this.saveTransferFields(original, book, [
+        'deletedAt',
+        'fileSyncDeletionRequestedAt',
+        'uploadedAt',
+        'downloadedAt',
+        'coverDownloadedAt',
+      ]);
     } else if (transfer.type === 'download') {
       const settings = useSettingsStore.getState().settings;
       let downloaded = false;
@@ -705,12 +721,29 @@ class TransferManager {
         useTransferStore.getState().setTransferProvider(transfer.id, 'readest');
         await this.appService!.downloadBook(book, false, false, progressHandler);
       }
+      if (abortController.signal.aborted) return;
       book.downloadedAt = Date.now();
-      await this.updateBook!(book);
+      await this.saveTransferFields(original, book, ['downloadedAt', 'coverDownloadedAt']);
     } else if (transfer.type === 'delete') {
       await this.appService!.deleteBook(book, 'cloud');
-      await this.updateBook!(book);
+      await this.saveTransferFields(original, book, ['uploadedAt']);
     }
+  }
+
+  private async saveTransferFields(before: Book, after: Book, fields: (keyof Book)[]) {
+    const current = this.getLibrary!().find((b) => b.hash === after.hash);
+    // Never recreate an absent row or undo a deletion that happened during transfer.
+    if (!current || current.deletedAt !== before.deletedAt) return;
+    const changes = Object.fromEntries(
+      fields
+        .filter((field) => current[field] === before[field])
+        .map((field) => [field, after[field]]),
+    );
+    await this.updateBook!({
+      ...current,
+      ...changes,
+      updatedAt: Math.max(current.updatedAt, after.updatedAt),
+    });
   }
 
   private async executeReplicaTransfer(

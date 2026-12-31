@@ -84,6 +84,10 @@ export async function deleteBook(
       }
     }
 
+    if (deleteAction === 'both' || deleteAction === 'purge') {
+      await fs.removeDir(`cover-thumbnails/${book.hash}`, 'Cache', true).catch(() => {});
+    }
+
     // An offline Audiobookshelf download keeps its tracks beside the book
     // (#6256); purge already wiped the whole directory above.
     if (book.format === 'ABS' && deleteAction !== 'purge') {

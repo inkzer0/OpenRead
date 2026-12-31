@@ -7,7 +7,7 @@ import { buildRemotePayload } from '@/services/sync/file/wire';
 const h = vi.hoisted(() => {
   const settings = { webdav: { enabled: true, serverUrl: 'https://dav', strategy: 'silent' } };
   const book = { hash: 'h1', title: 'Dune', format: 'EPUB' };
-  const config = { booknotes: [], location: 'epubcfi(/6/4)' };
+  const config = { booknotes: [], location: 'epubcfi(/6/4)', readingProgressUpdatedAt: 1 };
   const data = {
     getConfig: () => config,
     setConfig: vi.fn(),
@@ -137,6 +137,18 @@ describe('useFileSync data flow', () => {
     );
   });
 
+  test('applies a successful pull even if the sync timestamp could not be saved', async () => {
+    h.store.saveSettings.mockRejectedValueOnce(new Error('storage unavailable'));
+    h.data.setConfig.mockClear();
+    h.readBookConfig.mockResolvedValue(remoteConfig('epubcfi(/6/8)'));
+    renderHook(() => useFileSync('k'));
+    await waitFor(() => expect(h.data.setConfig).toHaveBeenCalled());
+    expect(readFlowState().entries.find((e) => e.direction === 'pull')).toMatchObject({
+      connector: 'webdav',
+      count: 1,
+    });
+  });
+
   test('records a failed pull', async () => {
     h.readBookConfig.mockRejectedValue(new Error('403 Forbidden'));
     renderHook(() => useFileSync('k'));
@@ -160,6 +172,23 @@ describe('useFileSync data flow', () => {
       expect(readFlowState().totals['openreadR2:push:progress']?.lastSuccessAt).toBeGreaterThan(0),
     );
   }, 10000);
+
+  test('pulls again after a failed initial OpenRead pull before publishing first position', async () => {
+    vi.stubEnv('NEXT_PUBLIC_OPENREAD_WORKERS', '1');
+    h.readBookConfig.mockRejectedValue(new Error('offline'));
+    renderHook(() => useFileSync('k'));
+    await waitFor(() =>
+      expect(readFlowState().entries.find((e) => e.direction === 'pull' && e.error)).toBeDefined(),
+    );
+    expect(h.pushBookConfig).not.toHaveBeenCalled();
+    h.readBookConfig.mockClear().mockResolvedValue(null);
+    window.dispatchEvent(new Event('online'));
+    await waitFor(() => expect(h.readBookConfig).toHaveBeenCalled());
+    await waitFor(() => expect(h.pushBookConfig).toHaveBeenCalled());
+    expect(h.readBookConfig.mock.invocationCallOrder[0]!).toBeLessThan(
+      h.pushBookConfig.mock.invocationCallOrder[0]!,
+    );
+  });
 
   test.each([
     ['webdav', '0'],

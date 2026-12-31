@@ -16,6 +16,12 @@ function makeBook(overrides: Partial<Book> = {}): Book {
 
 export function libraryTests(getService: () => AppService) {
   describe('Library', () => {
+    it('keeps a re-import over an older tombstone from another tab', async () => {
+      const service = getService();
+      await service.saveLibraryBooks([makeBook({ updatedAt: 4000, deletedAt: null })]);
+      await service.saveLibraryBooks([makeBook({ updatedAt: 2000, deletedAt: 2000 })]);
+      expect((await service.loadLibraryBooks())[0]?.deletedAt).toBeNull();
+    });
     it('should return empty array when no library file exists', async () => {
       const books = await getService().loadLibraryBooks();
       expect(books).toEqual([]);
@@ -79,15 +85,51 @@ export function libraryTests(getService: () => AppService) {
       expect(loaded[0]!.hash).toBe('good');
     });
 
-    it('should return empty array when both main and backup are corrupted', async () => {
+    it('preserves both library files when neither can be read', async () => {
       const service = getService();
       await service.saveLibraryBooks([makeBook()]);
-
       await service.writeFile('library.json', 'Books', 'bad');
       await service.writeFile('library.json.bak', 'Books', 'bad');
+      await expect(service.loadLibraryBooks()).rejects.toThrow('Unable to read valid');
+      await expect(service.saveLibraryBooks([makeBook({ hash: 'new' })])).rejects.toThrow(
+        'Unable to read valid',
+      );
+      expect(await service.readFile('library.json', 'Books', 'text')).toBe('bad');
+      expect(await service.readFile('library.json.bak', 'Books', 'text')).toBe('bad');
+    });
 
-      const loaded = await service.loadLibraryBooks();
-      expect(loaded).toEqual([]);
+    it('rejects a valid JSON object that is not a library', async () => {
+      const service = getService();
+      await service.writeFile('library.json', 'Books', '{}');
+      await expect(service.saveLibraryBooks([makeBook()])).rejects.toThrow('Unable to read valid');
+      expect(await service.readFile('library.json', 'Books', 'text')).toBe('{}');
+    });
+
+    it('does not undo concurrent edits or deletions during a restore', async () => {
+      const service = getService();
+      const first = makeBook({ hash: 'first' });
+      const second = makeBook({ hash: 'second' });
+      const untouched = makeBook({ hash: 'untouched' });
+      await service.saveLibraryBooks([first, second, untouched]);
+      const snapshot = new Map([first, second, untouched].map((book) => [book.hash, book]));
+      await service.saveLibraryBooks([
+        { ...first, title: 'Edited in another tab', updatedAt: 3000 },
+        { ...second, deletedAt: 3000, updatedAt: 3000 },
+      ]);
+      await service.saveLibraryBooks(
+        [
+          { ...first, title: 'Backup title', author: 'Backup author', updatedAt: 4000 },
+          { ...second, updatedAt: 4000 },
+        ],
+        { restoreBase: snapshot },
+      );
+      const byHash = new Map((await service.loadLibraryBooks()).map((book) => [book.hash, book]));
+      expect(byHash.get('first')).toMatchObject({
+        title: 'Edited in another tab',
+        author: 'Backup author',
+      });
+      expect(byHash.get('second')?.deletedAt).toBe(3000);
+      expect(byHash.get('untouched')?.title).toBe(untouched.title);
     });
 
     it('should overwrite (and shrink) the library only when replace is set', async () => {
@@ -241,12 +283,35 @@ export function libraryTests(getService: () => AppService) {
       ]);
     });
 
-    it('should un-delete when the incoming row was changed after the delete', async () => {
+    it('keeps a deletion when a stale tab saves the whole shelf after a page turn', async () => {
+      const service = getService();
+      await service.saveLibraryBooks([makeBook({ hash: 'a', updatedAt: 5000, deletedAt: 5000 })]);
+      await service.saveLibraryBooks([
+        makeBook({ hash: 'a', updatedAt: 6000, deletedAt: null, progress: [3, 100] }),
+        makeBook({ hash: 'b' }),
+      ]);
+      expect((await service.loadLibraryBooks()).find((b) => b.hash === 'a')?.deletedAt).toBe(5000);
+    });
+
+    it('preserves a newer download when another tab saves a stale library', async () => {
+      const service = getService();
+      await service.saveLibraryBooks([
+        makeBook({ hash: 'a', downloadedAt: 5000, updatedAt: 5000 }),
+      ]);
+      await service.saveLibraryBooks([
+        makeBook({ hash: 'a', downloadedAt: null, updatedAt: 2000 }),
+      ]);
+      expect((await service.loadLibraryBooks())[0]?.downloadedAt).toBe(5000);
+    });
+
+    it('should un-delete on a fresh re-import', async () => {
       const service = getService();
       await service.saveLibraryBooks([makeBook({ hash: 'a', updatedAt: 5000, deletedAt: 5000 })]);
 
-      // A re-import stamps updatedAt after the delete.
-      await service.saveLibraryBooks([makeBook({ hash: 'a', updatedAt: 6000, deletedAt: null })]);
+      // importBook refreshes createdAt as well as updatedAt.
+      await service.saveLibraryBooks([
+        makeBook({ hash: 'a', createdAt: 6000, updatedAt: 6000, deletedAt: null }),
+      ]);
 
       const loaded = await service.loadLibraryBooks();
       expect(loaded[0]!.deletedAt).toBeNull();

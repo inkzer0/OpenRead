@@ -160,7 +160,10 @@ describe('WebAppService', () => {
         }
         const range = new Headers(init?.headers).get('Range')!.replace('bytes=', '');
         const [start, end] = range.split('-').map(Number);
-        return new Response(bytes.slice(start, end! + 1), { status: 206 });
+        return new Response(bytes.slice(start, end! + 1), {
+          status: 206,
+          headers: { 'Content-Range': `bytes ${start}-${end}/${bytes.length}` },
+        });
       }) as typeof fetch;
       // A RemoteFile holds no bytes of its own: they come from its stream().
       const remote = await new RemoteFile(

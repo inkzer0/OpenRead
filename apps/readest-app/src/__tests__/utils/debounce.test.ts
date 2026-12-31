@@ -57,6 +57,24 @@ describe('debounce', () => {
     });
   });
 
+  it('persists the latest arguments even during a continuous burst', () => {
+    const fn = vi.fn();
+    const debounced = debounce(fn, 100, { emitLast: true, maxWait: 250 });
+    debounced('first');
+    vi.advanceTimersByTime(80);
+    debounced('second');
+    vi.advanceTimersByTime(80);
+    debounced('third');
+    vi.advanceTimersByTime(80);
+    debounced('fourth');
+    vi.advanceTimersByTime(10);
+    expect(fn).toHaveBeenCalledOnce();
+    expect(fn).toHaveBeenCalledWith('fourth');
+    debounced('next');
+    vi.advanceTimersByTime(100);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
   // -----------------------------------------------------------------------
   // emitLast: false
   // -----------------------------------------------------------------------

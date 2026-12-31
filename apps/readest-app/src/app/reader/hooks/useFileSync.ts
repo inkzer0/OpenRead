@@ -142,6 +142,8 @@ export const useFileSync = (bookKey: string) => {
   /** Last successful pull timestamp; gates window-focus and open-book pulls. */
   const lastPulledAtRef = useRef(0);
   const hasPulledOnce = useRef(false);
+  const pulledEngines = useRef(new WeakSet<FileSyncEngine>());
+  const retryInitialPull = useRef(false);
   /** Backends whose book binary this instance already pushed. */
   const fileSyncedRef = useRef(new Set<FileSyncBackendKind>());
   /** Backends whose cover this instance already pushed. */
@@ -353,9 +355,8 @@ export const useFileSync = (bookKey: string) => {
   const pushNow = useCallback(async () => {
     if (!isReady) return;
     if (useReaderStore.getState().getViewState(bookKey)?.previewMode) return;
-    const config = getConfig(bookKey);
     const book = getBookData(bookKey)?.book;
-    if (!config || !book) return;
+    if (!book) return;
 
     const writingRevision = editRevision.current;
     let failed = false;
@@ -366,6 +367,20 @@ export const useFileSync = (bookKey: string) => {
       const wantProgress = ps?.syncProgress ?? true;
       const wantNotes = ps?.syncNotes ?? true;
       if (!wantProgress && !wantNotes) continue;
+      const config = getConfig(bookKey);
+      if (!config) break;
+      if (
+        kind === 'openreadR2' &&
+        allowsPull(kind) &&
+        !pulledEngines.current.has(engine) &&
+        wantProgress
+      ) {
+        // The engine may have changed or a pull may have failed before
+        // applying the remote config. Retry the pull, not just the blocked push.
+        retryInitialPull.current = true;
+        failed = true;
+        continue;
+      }
       try {
         await engine.pushBookConfig(book, config, ensureDeviceId(kind));
         if (kind === 'openreadR2') limitNotified.current = false;
@@ -396,6 +411,7 @@ export const useFileSync = (bookKey: string) => {
     getConfig,
     getBookData,
     allowsPush,
+    allowsPull,
     sliceFor,
     ensureDeviceId,
     updateLastSyncedAt,
@@ -496,6 +512,7 @@ export const useFileSync = (bookKey: string) => {
     };
     const pulled: {
       kind: FileSyncBackendKind;
+      engine: FileSyncEngine;
       wantProgress: boolean;
       wantNotes: boolean;
       remote: RemoteBookConfig | null;
@@ -510,24 +527,33 @@ export const useFileSync = (bookKey: string) => {
         const remote = await engine.readBookConfig(book);
         lastPulledAtRef.current = Date.now();
         authNotifiedRef.current.delete(kind);
-        pulled.push({ kind, wantProgress, wantNotes, remote });
+        pulled.push({ kind, engine, wantProgress, wantNotes, remote });
       } catch (error) {
+        if (kind === 'openreadR2' && wantProgress && !pulledEngines.current.has(engine))
+          retryInitialPull.current = true;
         reportPullError(kind, wantProgress, error);
       }
     }
 
-    if (pulled.length)
-      await updateLastSyncedAt(
-        pulled.map(({ kind }) => kind),
-        Date.now(),
-      );
+    if (pulled.length) {
+      try {
+        await updateLastSyncedAt(
+          pulled.map(({ kind }) => kind),
+          Date.now(),
+        );
+      } catch (error) {
+        // Saving the informational sync timestamp must not discard a
+        // successful remote read before its progress and notes are merged.
+        console.warn('Failed to persist file sync timestamp:', error);
+      }
+    }
     const config = getConfig(bookKey);
     if (!config) return false;
 
     let working = config;
     let applied = false;
     let mergedNotes: BookNote[] | undefined;
-    for (const { kind, wantProgress, wantNotes, remote } of pulled) {
+    for (const { kind, engine, wantProgress, wantNotes, remote } of pulled) {
       const before = working;
       try {
         if (remote) {
@@ -544,6 +570,8 @@ export const useFileSync = (bookKey: string) => {
           working = merged;
           applied = true;
         }
+        pulledEngines.current.add(engine);
+        if (kind === 'openreadR2') retryInitialPull.current = false;
         recordFlow({
           ...flowOf(kind, wantProgress),
           direction: 'pull',
@@ -652,10 +680,18 @@ export const useFileSync = (bookKey: string) => {
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const debouncedPush = useCallback(
-    debounce(() => {
-      if (!dirtyRef.current) return;
-      syncRefs.current.pushNow();
-    }, PUSH_DEBOUNCE_MS),
+    debounce(
+      () => {
+        if (!dirtyRef.current) return;
+        if (retryInitialPull.current) {
+          void syncRefs.current.pullNow().then(() => {
+            if (dirtyRef.current) void syncRefs.current.pushNow();
+          });
+        } else void syncRefs.current.pushNow();
+      },
+      PUSH_DEBOUNCE_MS,
+      { emitLast: true, maxWait: 15_000 },
+    ),
     [],
   );
 
@@ -664,6 +700,13 @@ export const useFileSync = (bookKey: string) => {
     dirtyRef.current = true;
     debouncedPush();
   }, [debouncedPush]);
+
+  // A blocked first push must be retried after a successful pull, even if
+  // the merged position is unchanged and no new relocate event fires.
+  const pullAndFlush = useCallback(async () => {
+    await syncRefs.current.pullNow();
+    if (dirtyRef.current) await syncRefs.current.pushNow();
+  }, []);
 
   // Pull once on book open (waiting for a known location), then push if the
   // remote was empty so the per-book directory is created on first use. The
@@ -679,8 +722,8 @@ export const useFileSync = (bookKey: string) => {
       if (!merged) {
         editRevision.current += 1;
         dirtyRef.current = true;
-        await syncRefs.current.pushNow();
       }
+      if (dirtyRef.current) await syncRefs.current.pushNow();
       await Promise.all([syncRefs.current.pushBookCoverNow(), syncRefs.current.pushBookFileNow()]);
     })();
   }, [isReady, progress?.location]);
@@ -734,7 +777,7 @@ export const useFileSync = (bookKey: string) => {
       if (event.detail?.bookKey && event.detail.bookKey !== bookKey) return;
       lastPulledAtRef.current = 0;
       hasPulledOnce.current = false;
-      syncRefs.current.pullNow();
+      void pullAndFlush();
     };
     eventDispatcher.on('push-file-sync', handlePush);
     eventDispatcher.on('pull-file-sync', handlePull);
@@ -744,7 +787,7 @@ export const useFileSync = (bookKey: string) => {
       eventDispatcher.off('pull-file-sync', handlePull);
       eventDispatcher.off('flush-file-sync', handlePush);
     };
-  }, [bookKey, debouncedPush]);
+  }, [bookKey, debouncedPush, pullAndFlush]);
 
   useEffect(() => {
     if (!openReadOnly) return;
@@ -759,17 +802,19 @@ export const useFileSync = (bookKey: string) => {
   useEffect(() => {
     if (!openReadOnly) return;
     const onOnline = () => {
-      if (dirtyRef.current) debouncedPush();
-      else void syncRefs.current.pullNow();
+      void pullAndFlush();
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
-  }, [openReadOnly, debouncedPush]);
+  }, [openReadOnly, pullAndFlush]);
 
   // [CF-FORK] Flush the current config before the browser freezes the page.
   useEffect(() => {
     const flush = () => {
-      if (dirtyRef.current) debouncedPush.flush();
+      if (dirtyRef.current) {
+        debouncedPush.cancel();
+        void syncRefs.current.pushNow();
+      }
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flush();
@@ -787,7 +832,7 @@ export const useFileSync = (bookKey: string) => {
     if (!isReady) return;
     if (isActive) {
       if (Date.now() - lastPulledAtRef.current < PULL_COOLDOWN_MS) return;
-      syncRefs.current.pullNow();
+      void pullAndFlush();
     } else if (dirtyRef.current) {
       debouncedPush.flush();
     }

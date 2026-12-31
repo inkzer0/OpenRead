@@ -33,6 +33,17 @@ function makeNote(overrides: Partial<BookNote> = {}): BookNote {
 }
 
 describe('mergeBookConfigs', () => {
+  it('keeps a deletion newer than the last text edit when restoring notes', () => {
+    const live = makeNote({ id: '1', updatedAt: 20 });
+    const removed = makeNote({ id: '1', updatedAt: 10, deletedAt: 30 });
+    expect(mergeBookConfigs({ booknotes: [live] }, { booknotes: [removed] }).booknotes).toEqual([
+      removed,
+    ]);
+  });
+  it('restores the full first-page config when there is no local copy', () => {
+    const backup = { location: 'start', updatedAt: 7 };
+    expect(mergeBookConfigs({}, backup)).toMatchObject(backup);
+  });
   it('should keep higher progress from backup', () => {
     const current: BookConfig = { progress: [50, 200], updatedAt: 100 };
     const backup: BookConfig = { progress: [100, 200], updatedAt: 90 };

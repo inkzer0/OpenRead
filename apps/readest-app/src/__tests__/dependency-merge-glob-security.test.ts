@@ -151,10 +151,11 @@ interface MatcherModule {
 const matcher: MatcherModule = cpxRequire('minimatch');
 
 describe('GHSA-g3hv-75wg-m249: minimatch resolved by cpx2', () => {
-  it('caps adversarial **/.. pattern amplification at braceExpandMax', () => {
+  it('rejects excessive **/.. pattern amplification at braceExpandMax', () => {
     const pattern = Array(8).fill('**/../a/b').join('/');
-    const mm = new matcher.Minimatch(pattern, { optimizationLevel: 2, braceExpandMax: 64 });
-    expect(mm.set).toHaveLength(64);
+    expect(
+      () => new matcher.Minimatch(pattern, { optimizationLevel: 2, braceExpandMax: 64 }),
+    ).toThrow(RangeError);
   });
 
   it('skips quadratic deduplication above 1000 patterns', () => {

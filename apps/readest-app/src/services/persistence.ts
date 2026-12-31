@@ -4,7 +4,7 @@ async function loadJSONFile(
   fs: FileSystem,
   path: string,
   base: BaseDir,
-): Promise<{ success: boolean; data?: unknown; error?: unknown }> {
+): Promise<{ success: boolean; data?: unknown; error?: unknown; readFailed?: boolean }> {
   try {
     const txt = await fs.readFile(path, base, 'text');
     if (!txt || typeof txt !== 'string' || txt.trim().length === 0) {
@@ -17,7 +17,7 @@ async function loadJSONFile(
       return { success: false, error: `JSON parse error: ${parseError}` };
     }
   } catch (error) {
-    return { success: false, error };
+    return { success: false, error, readFailed: true };
   }
 }
 
@@ -30,16 +30,22 @@ export async function safeLoadJSON<T>(
   filename: string,
   base: BaseDir,
   defaultValue: T,
+  validate?: (value: unknown) => boolean,
 ): Promise<T> {
   const backupFilename = `${filename}.bak`;
 
   const mainResult = await loadJSONFile(fs, filename, base);
-  if (mainResult.success) {
+  if (mainResult.success && (!validate || validate(mainResult.data))) {
     return mainResult.data as T;
   }
 
+  // Never repair a transient I/O failure with a potentially older backup.
+  if (validate && mainResult.readFailed && (await fs.exists(filename, base))) {
+    throw mainResult.error;
+  }
+
   const backupResult = await loadJSONFile(fs, backupFilename, base);
-  if (backupResult.success) {
+  if (backupResult.success && (!validate || validate(backupResult.data))) {
     try {
       const backupData = JSON.stringify(backupResult.data, null, 2);
       await fs.writeFile(filename, base, backupData);
@@ -49,6 +55,12 @@ export async function safeLoadJSON<T>(
     return backupResult.data as T;
   }
 
+  // A new file is the only safe reason to start a validated store empty.
+  // In particular, a transient read/parse failure must not authorize a save
+  // that replaces the existing library and its backup with an empty floor.
+  if (validate && ((await fs.exists(filename, base)) || (await fs.exists(backupFilename, base)))) {
+    throw new Error(`Unable to read valid ${filename} or its backup`);
+  }
   return defaultValue;
 }
 

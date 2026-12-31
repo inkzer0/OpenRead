@@ -1,0 +1,1794 @@
+diff --git a/search.js b/search.js
+--- a/search.js
++++ b/search.js
+@@ -81,7 +81,7 @@
+             const startIndex = strIndex
+             const startOffset = index - (sum - strs[strIndex].length)
+             const end = index + needleLength
+-            while (sum <= end) sum += strs[++strIndex].length
++            while (sum <= end && strIndex < strs.length - 1) sum += strs[++strIndex].length
+             const endIndex = strIndex
+             const endOffset = end - (sum - strs[strIndex].length)
+             const range = { startIndex, startOffset, endIndex, endOffset }
+diff --git a/epubcfi.js b/epubcfi.js
+--- a/epubcfi.js
++++ b/epubcfi.js
+@@ -267,11 +267,13 @@
+     }
+     const { offset } = parts[parts.length - 1]
+     if (!Array.isArray(node)) return { node, offset }
+-    // get underlying text node and offset from the chunk
++    // Split text nodes represent one logical chunk.
++    const at = offset || 0
+     let sum = 0
+     for (const n of node) {
+         const { length } = n.nodeValue
+-        if (sum + length >= offset) return { node: n, offset: offset - sum }
++        if (sum + length >= at || n === node[node.length - 1])
++            return { node: n, offset: at - sum }
+         sum += length
+     }
+ }
+@@ -314,7 +316,12 @@
+ // the child before it, past any inert one (a spread spacer before a page
+ // break, readest/readest#6873).
+ const endInsideChild = (node, offset) => {
+-    while (isElementNode(node) && offset > 0) {
++    while (isElementNode(node) && (offset > 0 || isSkipNode(node))) {
++        if (offset === 0) {
++            offset = Array.prototype.indexOf.call(node.parentNode.childNodes, node)
++            node = node.parentNode
++            continue
++        }
+         const child = node.childNodes[offset - 1]
+         if (isInertNode(child)) {
+             offset--
+@@ -335,21 +342,32 @@
+ // at (element, 0) already reads back as itself. A cfi-skip wrapper has no step
+ // of its own, so a start on one moves to the start of its first child.
+ const startInsideChild = (node, offset) => {
+-    if (!isElementNode(node) || offset === 0) return [node, offset]
++    if (!isElementNode(node) || offset === 0 && !isSkipNode(node)) return [node, offset]
+     const isContent = x => (isTextNode(x) || isElementNode(x)) && !isInertNode(x)
+     // past any inert child (a spread spacer before a page break)
+     let i = offset
+     while (node.childNodes[i] && isInertNode(node.childNodes[i])) i++
+-    let next = node.childNodes[i]
++    const next = node.childNodes[i]
+     if (!isContent(next)) return endInsideChild(node, offset)
+-    while (isSkipNode(next) && isContent(next.firstChild)) next = next.firstChild
+-    return [next, 0]
++    return isSkipNode(next) ? startInsideChild(next, 0) : [next, 0]
+ }
+ 
++// Inert content has no CFI step; move its boundary before the inert node.
++const outOfInert = (node, offset) => {
++    for (let inert; (inert = (isElementNode(node) ? node : node.parentNode)
++        ?.closest?.('[cfi-inert]'));) {
++        node = inert.parentNode
++        offset = Array.prototype.indexOf.call(node.childNodes, inert)
++    }
++    return [node, offset]
++}
++
+ export const fromRange = (range, filter) => {
+-    const start = nodeToParts(...startInsideChild(range.startContainer, range.startOffset), filter)
++    const start = nodeToParts(
++        ...startInsideChild(...outOfInert(range.startContainer, range.startOffset)), filter)
+     if (range.collapsed) return toString([start])
+-    const end = nodeToParts(...endInsideChild(range.endContainer, range.endOffset), filter)
++    const end = nodeToParts(
++        ...endInsideChild(...outOfInert(range.endContainer, range.endOffset)), filter)
+     return buildRange([start], [end])
+ }
+ 
+diff --git a/fixed-layout.js b/fixed-layout.js
+--- a/fixed-layout.js
++++ b/fixed-layout.js
+@@ -324,6 +324,9 @@
+     #isOverflowX = false
+     #isOverflowY = false
+     #loadingSpreads = new Map()
++    // Frames of spreads that wait for a frame to load. One taken out of the
++    // document never does, so destroy() lets go of their pages.
++    #framingSpreads = new Set()
+     #pageTurn = null
+     #destroyed = false
+     #layoutBox = null
+@@ -370,6 +373,8 @@
+     #scrollLoadingCount = 0
+     #scrollIdleTimer = null
+     #scrollCurrentIndex = -1
++    // Where the strip put #scrollCurrentIndex at its start, until it scrolls away.
++    #scrollPlacedAt = null
+     // True while the host is actively scrolling. Pages load interactive only
+     // when idle so a page that finishes loading mid-scroll can't flip its iframe
+     // interactive and let its own pointer handlers hijack the native scroll.
+@@ -447,6 +452,11 @@
+             this.#setScrollProgression(restoredPos)
+         }
+         this.#scrollCurrentIndex = anchor.index
++        // A re-render keeps a page the strip was put at, also once the
++        // offset has been rounded to whole pixels.
++        const placed = anchor.fraction === 0 || (this.#scrollPlacedAt !== null
++            && Math.abs(anchor.scrollPos - this.#scrollPlacedAt) < 1)
++        this.#scrollPlacedAt = placed ? restoredPos : null
+     }
+     // Length of the viewport along the scroll axis.
+     #scrollViewLength() {
+@@ -725,6 +735,7 @@
+             })
+         }
+ 
++        if (srcOption?.failed) return { failed: true, element, iframe }
+         if (!src) return { blank: true, element, iframe }
+         return new Promise(resolve => {
+             iframe.addEventListener('load', async () => {
+@@ -851,7 +862,7 @@
+ 
+         const renderPromises = []
+         const transform = ({frame, styles}) => {
+-            let { element, iframe, width, height, blank, onZoom } = frame
++            let { element, iframe, width, height, blank, failed, onZoom } = frame
+             if (!iframe) return
+             if (shown.includes(frame)) return { width: element.clientWidth, height: element.clientHeight }
+             if (onZoom) {
+@@ -862,6 +873,8 @@
+                     // the rebuild, re-emit create-overlayer so listeners can
+                     // re-anchor annotations against the fresh DOM.
+                     const refreshed = p.then(() => this.#refreshOverlayerForFrame(frame))
++                    // A resize can start a draw without awaiting its result.
++                    refreshed.catch(error => console.warn('Failed to render page', error))
+                     frame.rendered = refreshed
+                     renderPromises.push(refreshed)
+                 }
+@@ -880,7 +893,7 @@
+                 height: `${height * iframeScale}px`,
+                 transform: onZoom ? 'none' : `scale(${scale})`,
+                 transformOrigin: 'top left',
+-                display: blank ? 'none' : 'block',
++                display: blank || failed ? 'none' : 'block',
+             })
+             Object.assign(element.style, {
+                 width: `${(width ?? blankWidth) * scale}px`,
+@@ -1004,29 +1017,48 @@
+     async #loadSpreadFrames(index, preload = false) {
+         const key = `spread-${index}`
+         const cached = this.#prerenderedSpreads.get(key)
+-        if (cached) return cached
++        if (cached) {
++            const frames = Object.values(cached)
++            const shown = [this.#left, this.#right, this.#center]
++            if (!frames.some(frame => frame.failed) || frames.some(frame => shown.includes(frame))) return cached
++            // Coming back to a page that failed to load asks for it again.
++            this.#discardFrames(cached, true)
++            this.#prerenderedSpreads.delete(key)
++        }
+         if (this.#loadingSpreads.has(key)) return this.#loadingSpreads.get(key)
+         const spread = this.#spreads[index]
+         const loading = (async () => {
++            const frames = {}
+             const inputs = {}
+-            for (const side of spread.center ? ['center'] : ['left', 'right']) {
+-                const section = spread[side]
+-                inputs[side] = {
+-                    index: this.book.sections.indexOf(section), src: await section?.load?.(),
++            try {
++                for (const side of spread.center ? ['center'] : ['left', 'right']) {
++                    const section = spread[side]
++                    frames[side] = { release: section?.retain?.() }
++                    const index = this.book.sections.indexOf(section)
++                    try { inputs[side] = { index, src: await section?.load?.() } }
++                    catch (error) {
++                        // Not kept: turning to the page asks for it again.
++                        if (preload) return null
++                        console.warn('Failed to load page', index, error)
++                        inputs[side] = { index, src: { failed: true } }
++                    }
+                 }
+-            }
+-            if (this.#regroup(preload) === false) return null
+-            if (this.#destroyed || this.#spreads[index] !== spread) return null
+-            const frames = {}
+-            for (const [side, input] of Object.entries(inputs))
+-                frames[side] = await this.#createFrame({ ...input, detached: true })
+-            if (this.#destroyed || this.#spreads[index] !== spread) {
+-                for (const frame of Object.values(frames)) frame.element.remove()
+-                return null
++                if (this.#regroup(preload) === false) return null
++                if (this.#destroyed || this.#spreads[index] !== spread) return null
++                this.#framingSpreads.add(frames)
++                for (const [side, input] of Object.entries(inputs))
++                    Object.assign(frames[side], await this.#createFrame({ ...input, detached: true }))
++                if (this.#destroyed || this.#spreads[index] !== spread) return null
++                // A page that failed to load is left empty, the size of the one beside it.
++                const { width = 1000, height = 1400 } = Object.values(frames).find(frame => frame.width) ?? {}
++                for (const frame of Object.values(frames)) if (frame.failed) Object.assign(frame, { width, height })
++                this.#prerenderedSpreads.set(key, frames)
++                this.#touchSpread(key)
++                return frames
++            } finally {
++                this.#framingSpreads.delete(frames)
++                if (this.#prerenderedSpreads.get(key) !== frames) this.#discardFrames(frames)
+             }
+-            this.#prerenderedSpreads.set(key, frames)
+-            this.#touchSpread(key)
+-            return frames
+         })()
+         this.#loadingSpreads.set(key, loading)
+         try { return await loading }
+@@ -1161,10 +1193,8 @@
+             if (page.index >= from && page.index < to) continue
+             if (page.visible) changed = true
+             page.visible = false
+-            if (page.state !== 'loading' && page.state !== 'loaded') {
+-                page.el.remove()
+-                this.#scrollMounted.delete(page)
+-            }
++            // Scrolling back to a page that failed to load asks for it again.
++            if (page.state !== 'loading' && page.state !== 'loaded') this.#teardownScrollPage(page)
+         }
+         for (let i = from; i < to; i++) {
+             const page = this.#scrollPages[i]
+@@ -1293,6 +1323,9 @@
+             this.#teardownScrollPage(page)
+         }
+         this.#scrollPages = []
++        // The next strip is measured afresh, or entering scrolled mode again
++        // would place the reader by this one's pages (page 1 at the top).
++        this.#scrollLayout = layoutScrollPages({ sizes: [], gap: 0, overlap: 0 })
+         this.#scrollMounted.clear()
+         this.#scrollLoadGen.clear()
+         this.#scrollLoadingCount = 0
+@@ -1384,6 +1417,7 @@
+         const gen = (this.#scrollLoadGen.get(pageData.index) || 0) + 1
+         this.#scrollLoadGen.set(pageData.index, gen)
+ 
++        let release = pageData.section.retain?.()
+         try {
+             const src = await pageData.section.load?.()
+             // Bail if cancelled or mode changed
+@@ -1396,6 +1430,10 @@
+             // always a load candidate).
+             if (!src) { pageData.state = 'error'; return }
+ 
++            // Torn down with the page from here on: its frame, taken out of the
++            // document, would never load and return here.
++            pageData.release = release
++            release = null
+             const frame = await this.#createScrollFrame(pageData, src)
+             this.#scrollDrawsPages = !!frame.onZoom
+             // Bail if cancelled during frame creation
+@@ -1475,6 +1513,7 @@
+             // reschedule retry a persistently failing page in a tight async loop.
+             pageData.state = 'error'
+         } finally {
++            release?.()
+             this.#scrollLoadingCount = Math.max(0, this.#scrollLoadingCount - 1)
+             // A concurrency slot freed up: pull in the next nearest page (and
+             // apply any pending eviction now that this page's state has settled).
+@@ -1492,6 +1531,8 @@
+             this.#overlayers.delete(idx)
+             pageData.frame.element?.remove()
+         }
++        pageData.release?.()
++        pageData.release = null
+         pageData.frame = null
+         pageData.state = 'idle'
+         if (!pageData.visible && this.#scrollMounted.delete(pageData)) pageData.el.remove()
+@@ -1543,8 +1584,9 @@
+                 // A render that finds the page already drawn returns at once,
+                 // so wait on every render begun: the text layer is in place
+                 // once they all settle.
+-                frame.rendered = Promise.all([frame.rendered, p])
+-                p.then(() => this.#refreshOverlayerForFrame(frame))
++                const refreshed = p.then(() => this.#refreshOverlayerForFrame(frame))
++                frame.rendered = Promise.all([frame.rendered, refreshed])
++                frame.rendered.catch(error => console.warn('Failed to render scroll page', error))
+             }
+             Object.assign(frame.iframe.style, {
+                 width: `${vw * scale}px`,
+@@ -1597,9 +1639,18 @@
+             this.#updateScrollWindow()
+         }
+         this.#scrollCurrentIndex = index
++        this.#scrollPlacedAt = Math.min(start,
++            Math.max(0, this.#scrollTotalLength() - this.#scrollViewLength()))
+     }
+     #reportScrollLocation() {
+-        const index = this.#getScrollIndex()
++        // A page the strip was put at stays the reader's page until the strip
++        // scrolls away: with pages smaller than half the view, the middle of
++        // it is on the next page, and reporting that moved the reader on a
++        // page each time a book was opened (readest #8949).
++        const placed = this.#scrollPlacedAt !== null
++            && Math.abs(this.#scrollProgression() - this.#scrollPlacedAt) < 1
++        if (!placed) this.#scrollPlacedAt = null
++        const index = placed ? this.#scrollCurrentIndex : this.#getScrollIndex()
+         if (index < 0) return
+         this.#scrollCurrentIndex = index
+         this.dispatchEvent(new CustomEvent('relocate', { detail:
+@@ -1680,14 +1731,7 @@
+         this.#spread(spreadMode)
+         const { index } = this.getSpreadOf(section)
+         this.#index = -1
+-        for (const frames of this.#prerenderedSpreads.values()) {
+-            if (frames.center) {
+-                frames.center.element?.remove()
+-            } else {
+-                frames.left?.element?.remove()
+-                frames.right?.element?.remove()
+-            }
+-        }
++        for (const frames of this.#prerenderedSpreads.values()) this.#discardFrames(frames)
+         this.#prerenderedSpreads.clear()
+         this.#spreadAccessTime.clear()
+         this.#overlayers.clear()
+@@ -1851,7 +1895,7 @@
+         }
+         const side = explicitSide ?? (frames.center ? 'center'
+             : frames.left?.blank ? 'right' : frames.right?.blank ? 'left'
+-                : forward !== this.rtl ? 'left' : 'right')
++            : forward !== this.rtl ? 'left' : 'right')
+         const scaleFactor = this.#pageTurnScaleFactor
+         await Promise.all(this.#render(side, true, frames))
+         return { index, side, frames, scaleFactor }
+@@ -2138,6 +2182,11 @@
+                     // zoomed in lands at fit-page and draws again.
+                     await Promise.all(this.#render(side, false, frames, this.#scaleFactor))
+                 } catch {
++                    // The reader can have turned to the spread while it was
++                    // being drawn: what is on screen stays there.
++                    if (isStale() || targetIndex === this.#index
++                        || targetIndex === this.#pageTurn?.index) return
++                    this.#discardFrames(this.#prerenderedSpreads.get(cacheKey))
+                     this.#prerenderedSpreads.delete(cacheKey)
+                 } finally {
+                     this.#activePreloads--
+@@ -2174,23 +2223,22 @@
+         if (framesToDelete.length > 0) {
+             framesToDelete.forEach(key => {
+                 const frames = this.#prerenderedSpreads.get(key)
+-                if (frames) {
+-                    if (frames.center) {
+-                        this.#removeOverlayerForFrame(frames.center)
+-                        frames.center.element?.remove()
+-                    } else {
+-                        this.#removeOverlayerForFrame(frames.left)
+-                        this.#removeOverlayerForFrame(frames.right)
+-                        frames.left?.element?.remove()
+-                        frames.right?.element?.remove()
+-                    }
+-                }
++                this.#discardFrames(frames, true)
+ 
+                 this.#prerenderedSpreads.delete(key)
+                 this.#spreadAccessTime.delete(key)
+             })
+         }
+     }
++    #discardFrames(frames, removeOverlays = false) {
++        if (!frames) return
++        for (const frame of Object.values(frames)) {
++            if (removeOverlays) this.#removeOverlayerForFrame(frame)
++            frame.element?.remove()
++            frame.release?.()
++            frame.release = null
++        }
++    }
+     #removeOverlayerForFrame(frame) {
+         if (!frame?.iframe) return
+         const idx = frame.iframe.dataset.sectionIndex != null
+@@ -2520,14 +2568,8 @@
+                 this.#scrollContainer = null
+             }
+         }
+-        for (const frames of this.#prerenderedSpreads.values()) {
+-            if (frames.center) {
+-                frames.center.element?.remove()
+-            } else {
+-                frames.left?.element?.remove()
+-                frames.right?.element?.remove()
+-            }
+-        }
++        for (const frames of [...this.#prerenderedSpreads.values(), ...this.#framingSpreads])
++            this.#discardFrames(frames)
+         this.#prerenderedSpreads.clear()
+         this.#spreadAccessTime.clear()
+         this.#overlayers.clear()
+diff --git a/pdf.js b/pdf.js
+--- a/pdf.js
++++ b/pdf.js
+@@ -495,33 +495,47 @@
+ // memory ceiling, and a page fitted to a desktop window is several times the
+ // budget on its own, so clamping there bought nothing and cost sharpness: the
+ // raster ended up coarser than the screen, the browser upscaled it into the CSS
+-// box, and PDF text looked blurry (readest #5251). iPadOS reports a desktop
+-// ("Macintosh") user agent, so touch points are what give a tablet away.
++// box, and PDF text looked blurry (readest #5251). What grows without bounds is
++// a page zoomed in on: some 270 MB at 450%, and putting that on screen froze
++// the next zoom. Hold it to a few screens, as the pdf.js viewer does; the
++// detail canvas below keeps the part on screen sharp.
++const MAX_DESKTOP_SCREENS = 3
++
++// iPadOS reports a desktop ("Macintosh") user agent, so touch points are what
++// give a tablet away.
+ const isMobileWebView = () => {
+     const ua = navigator.userAgent
+     return /Android|iPhone|iPad|iPod/i.test(ua)
+         || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)
+ }
+ 
+-// The device pixel ratio to rasterise this page at: the real dpr on desktop, or
+-// on mobile the dpr clamped by both MAX_RENDER_DPR and the per-canvas pixel
+-// budget. Never below 1 (CSS resolution).
++// The device pixel ratio to rasterise this page at: the real dpr, at least 1
++// (CSS resolution). On desktop it is lowered past MAX_DESKTOP_SCREENS; on mobile
++// it is clamped by both MAX_RENDER_DPR and the per-canvas pixel budget.
+ const getRenderDpr = (page, zoom) => {
+     let dpr = devicePixelRatio || 1
+-    if (isMobileWebView()) {
+-        dpr = Math.min(dpr, MAX_RENDER_DPR)
+-        const { width, height } = page.getViewport({ scale: zoom || 1 })
+-        const area = width * height * dpr * dpr
+-        if (area > MAX_CANVAS_PIXELS) dpr *= Math.sqrt(MAX_CANVAS_PIXELS / area)
++    const { width, height } = page.getViewport({ scale: zoom || 1 })
++    if (!isMobileWebView()) {
++        // Both in CSS px, so the dpr cancels out. Some webviews report no screen.
++        const max = MAX_DESKTOP_SCREENS * screen.width * screen.height || Infinity
++        return Math.max(1, dpr) * Math.min(1, Math.sqrt(max / (width * height)))
+     }
++    dpr = Math.min(dpr, MAX_RENDER_DPR)
++    const area = width * height * dpr * dpr
++    if (area > MAX_CANVAS_PIXELS) dpr *= Math.sqrt(MAX_CANVAS_PIXELS / area)
+     return Math.max(1, dpr)
+ }
+ 
+ // The part of the page on screen, in the page document's CSS px, or null: the
+ // frame's box clipped by the window and by every ancestor that clips overflow
+ // (the fixed-layout host scrolls a zoomed page). Preloaded spreads are hidden.
++// `margin` adds what is just off the screen, in screens on each side.
+ const CLIPS = ['auto', 'scroll', 'hidden', 'clip']
+-const getVisibleRect = doc => {
++const getParent = el => el.parentElement ?? el.parentNode?.host
++// Where the page starts in its frame: a reader that crops the margins shifts it
++// up and to the left.
++const getPageOrigin = doc => doc.querySelector('#canvas')?.getBoundingClientRect() ?? { left: 0, top: 0 }
++const getVisibleRect = (doc, margin = 0) => {
+     const frame = doc.defaultView?.frameElement
+     const win = frame?.ownerDocument.defaultView
+     if (!win || win.getComputedStyle(frame).visibility === 'hidden') return null
+@@ -531,31 +545,42 @@
+     // innerWidth/innerHeight are rounded to whole CSS px; at a fractional dpr
+     // (1080 px / 2.75) that would leave a coarse strip at the screen edge.
+     const vv = win.visualViewport
+-    let [left, top, right, bottom] = [Math.max(0, box.left), Math.max(0, box.top),
+-        Math.min(vv?.width ?? win.innerWidth, box.right),
+-        Math.min(vv?.height ?? win.innerHeight, box.bottom)]
+-    for (let el = frame.parentElement ?? frame.parentNode?.host; el;
+-        el = el.parentElement ?? el.parentNode?.host) {
++    let [left, top, right, bottom] = [0, 0,
++        vv?.width ?? win.innerWidth, vv?.height ?? win.innerHeight]
++    for (let el = getParent(frame); el; el = getParent(el)) {
+         const { overflowX, overflowY } = win.getComputedStyle(el)
+         const r = el.getBoundingClientRect()
+         if (CLIPS.includes(overflowX)) [left, right] = [Math.max(left, r.left), Math.min(right, r.right)]
+         if (CLIPS.includes(overflowY)) [top, bottom] = [Math.max(top, r.top), Math.min(bottom, r.bottom)]
+     }
++    const x = (right - left) * margin, y = (bottom - top) * margin
++    ;[left, top, right, bottom] = [Math.max(left - x, box.left), Math.max(top - y, box.top),
++        Math.min(right + x, box.right), Math.min(bottom + y, box.bottom)]
+     if (right <= left || bottom <= top) return null
+-    return { box, left, top, right, bottom }
++    const origin = getPageOrigin(doc)
++    return { box: { left: box.left + origin.left, top: box.top + origin.top },
++        left, top, right, bottom }
+ }
+ 
+-// The full-page bitmap is held to the mobile memory budget, so it is coarser
+-// than the screen on a phone (dpr 3, clamped to 2) or a tablet (over the pixel
+-// budget), more so the further the reader zooms in (readest #7100). Each page
++// The full-page bitmap is held to a budget, so it is coarser than the screen on
++// a phone (dpr 3, clamped to 2), a tablet (over the pixel budget) or a zoomed
++// page, more so the further the reader zooms in (readest #7100). Each page
+ // also gets a "detail" canvas over just the part that is on screen, drawn at
+ // the full device pixel ratio, like the pdf.js viewer's detail view. Its size
+ // is bounded by the screen, whatever the zoom, and it is dropped once the page
+ // leaves the screen. Documents are held weakly: once a reader closes, nothing
+ // renders or scrolls to prune them, and each still holds its page's bitmap.
++//
++// On desktop it reaches past the screen once the reader scrolls, and is drawn
++// again before they get to its edge, so the page comes in sharp. It is as large
++// as the page bitmap may be. A zoom only draws what is on screen, to stay quick.
++const getDetailMargin = () => isMobileWebView() ? 0 : (Math.sqrt(MAX_DESKTOP_SCREENS) - 1) / 2
+ const detailDocs = new Set()
+ const detailSources = new WeakMap()
++// The zoom a page is shown at, where its last drawing is stretched to a new one
++const stretchedZooms = new WeakMap()
+ const details = new WeakMap()
++const pendingDetails = new WeakMap()
+ const scrollWatched = new WeakSet()
+ let detailTimer = null
+ const isPageTurning = doc => doc.defaultView?.frameElement?.parentElement
+@@ -571,35 +596,48 @@
+     base.style.clipPath = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${l} ${t}, ${r} ${t}, ${r} ${b}, ${l} ${b}, ${l} ${t})`
+ }
+ 
++const cancelPendingDetail = doc => {
++    pendingDetails.get(doc)?.task.cancel()
++    pendingDetails.delete(doc)
++}
++
+ const dropDetail = doc => {
++    cancelPendingDetail(doc)
+     const detail = details.get(doc)
+     if (!detail) return
+-    detail.task?.cancel()
+     detail.canvas.remove()
+     detail.canvas.width = detail.canvas.height = 0
+     details.delete(doc)
+     clipBase(doc, null)
+ }
+ 
+-const updateDetail = async doc => {
++const updateDetail = async (doc, margin = 0) => {
+     // A retained turn moves the existing canvases. Re-cropping the detail to
+     // the moving viewport cuts a new edge into the page and exposes a seam.
+     if (isPageTurning(doc)) return
+     const source = detailSources.get(doc)
+     // Where the page bitmap already matches the screen, there is nothing to add.
+-    const visible = source?.renderDpr < devicePixelRatio && getVisibleRect(doc)
+-    if (!visible) return dropDetail(doc)
++    if (!(source?.renderDpr < devicePixelRatio) || !getVisibleRect(doc, getDetailMargin()))
++        return dropDetail(doc)
++    // Less than a device pixel, for what rounding adds at a fractional dpr.
++    const slack = 0.01
++    const covers = (detail, { box, left, top, right, bottom }) => detail?.source === source
++        && detail.dpr === devicePixelRatio
++        && left - box.left >= detail.left - slack && right - box.left <= detail.right + slack
++        && top - box.top >= detail.top - slack && bottom - box.top <= detail.bottom + slack
++    const needed = getVisibleRect(doc, margin / 2)
++    if (!needed) return
++    if (covers(details.get(doc), needed)) return cancelPendingDetail(doc)
++    // One that still covers the screen is let finish, then looked at again, or
++    // a fast scroll would cancel each in turn and show none.
++    if (covers(pendingDetails.get(doc), getVisibleRect(doc) ?? needed)) return
++    cancelPendingDetail(doc)
+     const { page, zoom, renderDpr, colorMatrix, imageRects } = source
+     const dpr = devicePixelRatio
+     // Whole device pixels on screen, so the bitmap maps 1:1 onto them.
+-    const { box } = visible
+-    const x0 = Math.floor(visible.left * dpr), x1 = Math.ceil(visible.right * dpr)
+-    const y0 = Math.floor(visible.top * dpr), y1 = Math.ceil(visible.bottom * dpr)
+-    const key = [x0, y0, x1, y1, box.left, box.top].join()
+-    const old = details.get(doc)
+-    if (old?.key === key && old.source === source) return
+-    dropDetail(doc)
+-
++    const { box, ...area } = getVisibleRect(doc, margin)
++    const x0 = Math.floor(area.left * dpr), x1 = Math.ceil(area.right * dpr)
++    const y0 = Math.floor(area.top * dpr), y1 = Math.ceil(area.bottom * dpr)
+     const left = x0 / dpr - box.left, top = y0 / dpr - box.top
+     const canvas = document.createElement('canvas')
+     canvas.width = x1 - x0
+@@ -615,25 +653,30 @@
+     const viewport = page.getViewport({ scale: zoom * dpr,
+         offsetX: -left * dpr, offsetY: -top * dpr })
+     const task = startRender(page, { canvasContext: canvas.getContext('2d'), viewport })
+-    const detail = { key, source, canvas, task }
+-    details.set(doc, detail)
++    const right = left + canvas.width / dpr, bottom = top + canvas.height / dpr
++    const pending = { source, dpr, canvas, task, left, top, right, bottom }
++    pendingDetails.set(doc, pending)
+     try {
+         await task.promise
+     } catch {
+-        if (details.get(doc) === detail) details.delete(doc)
++        if (pendingDetails.get(doc) === pending) pendingDetails.delete(doc)
+         canvas.width = canvas.height = 0
+         return
+     }
+-    if (details.get(doc) !== detail) return
+-    if (isPageTurning(doc)) return dropDetail(doc)
+-    detail.task = null
++    if (pendingDetails.get(doc) !== pending) return
++    pendingDetails.delete(doc)
++    if (isPageTurning(doc)) return
+     if (colorMatrix) {
+         const k = dpr / renderDpr
+         applyPageColors(canvas, colorMatrix, imageRects.map(([a, b, c, d]) =>
+             [a * k - left * dpr, b * k - top * dpr, c * k - left * dpr, d * k - top * dpr]))
+     }
++    // The last one stayed until now, so the page never shows coarse in between.
++    dropDetail(doc)
++    details.set(doc, pending)
+     doc.querySelector('#canvas')?.append(canvas)
+-    clipBase(doc, [left, top, left + canvas.width / dpr, top + canvas.height / dpr])
++    clipBase(doc, [left, top, right, bottom])
++    if (margin) updateDetail(doc, margin)
+ }
+ 
+ const updateDetails = () => {
+@@ -645,6 +688,16 @@
+     }
+ }
+ 
++// Only the pages that scroll: another book beside them stays as it is.
++const updateScrolledDetails = scroller => {
++    for (const ref of detailDocs) {
++        const doc = ref.deref()
++        let el = doc?.defaultView?.frameElement
++        while (el && el !== scroller) el = getParent(el)
++        if (el) updateDetail(doc, getDetailMargin())
++    }
++}
++
+ const scheduleDetails = () => {
+     clearTimeout(detailTimer)
+     detailTimer = setTimeout(updateDetails, 150)
+@@ -662,7 +715,7 @@
+             const doc = ref.deref()
+             if (!doc) return
+             if (isPageTurning(doc)) {
+-                if (details.get(doc)?.task) dropDetail(doc)
++                cancelPendingDetail(doc)
+             } else scheduleDetails()
+         }).observe(frame.parentElement, {
+             attributes: true, attributeFilter: ['data-page-turn-view'],
+@@ -670,13 +723,14 @@
+     }
+     detailSources.set(doc, source)
+     // Follow the reader panning or scrolling a zoomed page.
+-    for (let el = frame?.parentElement ?? frame?.parentNode?.host; el;
+-        el = el.parentElement ?? el.parentNode?.host) {
++    for (let el = frame && getParent(frame); el; el = getParent(el)) {
+         if (scrollWatched.has(el)) continue
+         scrollWatched.add(el)
+-        el.addEventListener('scroll', scheduleDetails, { passive: true })
++        el.addEventListener('scroll', () => isMobileWebView()
++            ? scheduleDetails() : updateScrolledDetails(el), { passive: true })
+     }
+-    scheduleDetails()
++    // Pages drawn one after another don't put off the detail of the first.
++    detailTimer ??= setTimeout(updateDetails, 150)
+ }
+ 
+ // Rec. 709 luma weights
+@@ -891,25 +945,83 @@
+ // release the page once no other frame shows it.
+ const frameCounts = new Map()
+ const watchedDocs = new WeakSet()
+-const watchFrame = (page, doc) => {
++const watchFrame = (page, doc, signal) => {
+     if (watchedDocs.has(doc) || !doc.defaultView) return
+     watchedDocs.add(doc)
+     frameCounts.set(page, (frameCounts.get(page) ?? 0) + 1)
+-    doc.defaultView.addEventListener('pagehide', e => {
++    // A book can close before its frames go away. Neither a queued zoom
++    // nor a scheduled detail may start after the PDF worker has stopped.
++    const release = e => {
+         // A frame put in the back/forward cache is shown again on Back.
+         if (e.persisted || !watchedDocs.delete(doc)) return
++        doc.defaultView?.removeEventListener('pagehide', release)
++        signal.removeEventListener('abort', release)
++        renderGenerations.delete(doc)
++        redraws.get(doc)?.(false)
++        redraws.delete(doc)
+         activeRenderTasks.get(doc)?.cancel()
+         dropDetail(doc)
++        detailSources.delete(doc)
+         const count = frameCounts.get(page) - 1
+         if (count) return frameCounts.set(page, count)
+         frameCounts.delete(page)
+         page.cleanup()
+-    })
++    }
++    doc.defaultView.addEventListener('pagehide', release)
++    signal.addEventListener('abort', release)
+ }
+ 
+-const render = async (page, doc, zoom, pageColors) => {
++// A zoom or resize draws every loaded page again, up to a dozen in scrolled
++// mode. Drawn side by side they freeze the screen and delay the pages in view,
++// so they take turns, nearest to the middle of the view first.
++const redraws = new Map()
++let isRedrawing = false
++const getDistance = doc => {
++    const frame = doc.defaultView?.frameElement
++    if (!frame) return Infinity
++    const { left, top, right, bottom } = frame.getBoundingClientRect()
++    const view = frame.getRootNode().host?.getBoundingClientRect()
++        ?? new DOMRect(0, 0, innerWidth, innerHeight)
++    const x = view.left + view.width / 2, y = view.top + view.height / 2
++    return Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom))
++}
++const startRedraw = () => {
++    if (isRedrawing || !redraws.size) return
++    const [doc] = [...redraws.keys()].sort((a, b) => getDistance(a) - getDistance(b))
++    const start = redraws.get(doc)
++    redraws.delete(doc)
++    isRedrawing = true
++    start(true)
++}
++// Resolves to false when a newer render of the page takes its place.
++const waitToRedraw = doc => new Promise(resolve => {
++    redraws.get(doc)?.(false)
++    redraws.set(doc, resolve)
++    // Once the renderer has laid out and scrolled the pages.
++    queueMicrotask(startRedraw)
++})
++const endRedraw = () => {
++    isRedrawing = false
++    startRedraw()
++}
++
++// Both canvas tasks and streaming text layers hold on to page resources
++// until cancelled, even if the source stops supplying bytes.
++const waitForRender = async (task, signal) => {
++    const promise = task.promise ?? task.render()
++    const cancel = () => task.cancel()
++    if (signal.aborted) cancel()
++    signal.addEventListener('abort', cancel)
++    try {
++        await promise
++    } finally {
++        signal.removeEventListener('abort', cancel)
++    }
++}
++
++const render = async (page, doc, zoom, pageColors, signal) => {
+     if (!doc) return
+-    watchFrame(page, doc)
++    watchFrame(page, doc, signal)
+ 
+     // fixed-layout re-renders from a ResizeObserver on any layout change,
+     // including the one a page turn itself causes, so the same page gets
+@@ -959,6 +1071,22 @@
+     const renderViewport = page.getViewport({ scale: renderScale })
+     const displayViewport = page.getViewport({ scale: zoom })
+ 
++    // Until the page is drawn again, show its last bitmap at the new size.
++    const shown = doc.querySelector('#canvas canvas')
++    if (shown) {
++        // No detail either, which would be drawn for the old size.
++        dropDetail(doc)
++        detailSources.set(doc, null)
++        stretchedZooms.set(doc, zoom)
++        shown.style.width = `${displayViewport.width}px`
++        shown.style.height = `${displayViewport.height}px`
++        if (!await waitToRedraw(doc)) return
++        if (renderGenerations.get(doc) !== generation || !doc.defaultView) {
++            forget()
++            return endRedraw()
++        }
++    }
++
+     // the canvas must be in the `PDFDocument`'s `ownerDocument`
+     // (`globalThis.document` by default); that's where the fonts are loaded
+     const canvas = document.createElement('canvas')
+@@ -981,13 +1109,14 @@
+         canvas.style.width = `${displayViewport.width}px`
+         canvas.style.height = `${displayViewport.height}px`
+     }
+-    const canvasContext = canvas.getContext('2d')
+-    const renderTask = startRender(page, { canvasContext, viewport: renderViewport })
+-    activeRenderTasks.set(doc, renderTask)
+     const colorMatrix = pageColors && getPageColorMatrix(pageColors)
+-    const operatorList = getRenderOperatorList(page, renderTask)
++    let renderTask, operatorList
+ 
+     try {
++        const canvasContext = canvas.getContext('2d')
++        renderTask = startRender(page, { canvasContext, viewport: renderViewport })
++        activeRenderTasks.set(doc, renderTask)
++        operatorList = getRenderOperatorList(page, renderTask)
+         await renderTask.promise
+     } catch {
+         // Render was cancelled or failed — release canvas bitmap memory
+@@ -999,6 +1128,7 @@
+         if (activeRenderTasks.get(doc) === renderTask) {
+             activeRenderTasks.delete(doc)
+         }
++        if (shown) endRedraw()
+     }
+ 
+     const imageRects = operatorList ? getImageRects(operatorList, renderViewport.transform) : []
+@@ -1030,15 +1160,23 @@
+     }
+     canvasElement.replaceChildren(doc.adoptNode(canvas))
+     setDetailSource(doc, { page, zoom, renderDpr, colorMatrix, imageRects: keptImageRects })
++    stretchedZooms.delete(doc)
+ 
+     // The page is one canvas under a text layer that covers all of it, so
+     // nothing marks where its images are. Let the reader find the one under a
+     // point and render it on its own to copy or save (readest #6558).
+     doc.getImageAt = (x, y) => {
+-        const [dx, dy] = [x * renderDpr, y * renderDpr]
++        // At the zoom shown, which is ahead of the bitmap while a redraw waits.
++        const shownZoom = stretchedZooms.get(doc) ?? zoom
++        const origin = getPageOrigin(doc)
++        const [dx, dy] = [x - origin.left, y - origin.top].map(v => v * renderScale / shownZoom)
+         const rect = [...imageRects].reverse()
+             .find(([x0, y0, x1, y1]) => dx >= x0 && dx < x1 && dy >= y0 && dy < y1)
+-        return rect ? () => renderRegion(page, renderScale, rect) : null
++        if (!rect) return null
++        // On desktop, as sharp as the screen even where the page bitmap is not.
++        const dpr = isMobileWebView() ? getRenderDpr(page, shownZoom) : Math.max(1, devicePixelRatio)
++        const k = shownZoom * dpr / renderScale
++        return () => renderRegion(page, renderScale * k, rect.map(v => v * k))
+     }
+ 
+     // Build the text layer once per page and rescale it on later renders. A
+@@ -1060,7 +1198,7 @@
+         const built = { page, textLayer, building: true }
+         textLayers.set(doc, built)
+         // A newer render cancels this one's stream, which rejects
+-        await textLayer.render().catch(e => {
++        await waitForRender(textLayer, signal).catch(e => {
+             if (renderGenerations.get(doc) === generation) throw e
+         })
+ 
+@@ -1120,14 +1258,14 @@
+     })
+ }
+ 
+-const renderPage = async (page, getImageBlob) => {
++const renderPage = async (page, getImageBlob, signal) => {
+     const viewport = page.getViewport({ scale: 1 })
+     if (getImageBlob) {
+         const canvas = document.createElement('canvas')
+         canvas.height = viewport.height
+         canvas.width = viewport.width
+         const canvasContext = canvas.getContext('2d')
+-        await startRender(page, { canvasContext, viewport }).promise
++        await waitForRender(startRender(page, { canvasContext, viewport }), signal)
+         return new Promise(resolve => canvas.toBlob(blob => {
+             // Release canvas bitmap memory after extracting the blob
+             canvas.width = 0
+@@ -1167,7 +1305,7 @@
+         // is still drawing. Its caller must await that work too before exposing
+         // the page or capturing it for a turn.
+         const previous = pendingPageRenders.get(doc)
+-        const current = render(page, doc, scale, pageColors)
++        const current = render(page, doc, scale, pageColors, signal)
+         const ready = Promise.all([previous, current]).then(() => {})
+         pendingPageRenders.set(doc, ready)
+         return ready.finally(() => {
+@@ -1220,27 +1358,135 @@
+ // firing every request at once floods the native handler and exhausts the
+ // WebView's heap, crashing on 50 MB+ PDFs (readest #3470). Throttle here.
+ const MAX_CONCURRENT_RANGES = 6
++// Four 64 KiB chunks per slot cap six simultaneous batches at 1.5 MiB.
++const MAX_BATCH_BYTES = 256 * 1024
++const closed = new DOMException('PDF closed', 'AbortError')
+ 
++const readRange = async (part, length) => {
++    const bytes = await part.arrayBuffer()
++    if (bytes.byteLength !== length) throw new Error('Incomplete PDF range')
++    return bytes
++}
++
++// Each reply transfers its buffer to the worker. For browser files, fill those
++// buffers directly rather than keeping a second copy of the entire batch.
++const readBatch = async (part, begin, end, ranges) => {
++    if (ranges.length === 1) return [await readRange(part, end - begin)]
++    const bytes = await readRange(part, end - begin)
++    return ranges.map(([a, b]) => bytes.slice(a - begin, b - begin))
++}
++
+ export const makePDF = async file => {
+     await loadPDFJS()
+     const transport = new pdfjsLib.PDFDataRangeTransport(file.size, [])
+-    // Bound the concurrent range reads instead of dispatching them all at once.
+     let active = 0
++    let canBatch = true
++    let opened = false
+     const queue = []
++    // PDFDataRangeTransport has no error callback. A missing range can keep
++    // even a page's text or render promise pending after the worker stops.
++    const controller = new AbortController()
++    const { signal } = controller
++    const guard = fn => async (...args) => {
++        if (signal.aborted) throw signal.reason
++        let cancel
++        const aborted = new Promise((_, reject) => { cancel = () => reject(signal.reason) })
++        signal.addEventListener('abort', cancel)
++        try {
++            return await Promise.race([fn(...args), aborted])
++        } finally {
++            signal.removeEventListener('abort', cancel)
++        }
++    }
++    // A worker waiting for a failed read may never acknowledge Terminate.
++    // Only take ownership of a worker created for this document.
++    const port = pdfjsLib.GlobalWorkerOptions.workerPort
++    const worker = pdfjsLib.PDFWorker?.create?.({ port })
++    let pdf
++    const destroy = (error = closed) => {
++        if (signal.aborted) return
++        queue.length = 0
++        controller.abort(error)
++        const release = () => {
++            if (!port && worker && !worker.destroyed) worker.destroy()
++        }
++        // PDF.js normally clears these after Terminate. If the worker is
++        // stuck, even cleanup() waits for a reply. Release only this
++        // document's fonts, SVG filters and listener on the main thread.
++        const fallback = () => {
++            const target = loadingTask._transport
++            try {
++                target?.fontLoader?.clear?.()
++                target?.filterFactory?.destroy?.()
++                target?.messageHandler?.destroy?.()
++            } catch (e) {
++                console.warn('Failed to release PDF resources', e)
++            } finally {
++                release()
++            }
++        }
++        // On a failed open, PDF.js can resume parsing after Terminate and
++        // throw inside the worker. Only stop a worker we own directly.
++        if (!pdf && !port && globalThis.Worker && worker?.port instanceof Worker) return fallback()
++        const timeout = setTimeout(fallback, 1000)
++        loadingTask.destroy().then(release, fallback).finally(() => clearTimeout(timeout))
++    }
++    transport.abort = () => destroy()
++    const read = async () => {
++        const first = queue.shift()
++        let [begin, end] = first
++        const ranges = [first]
++        // Only join adjacent requests that are already waiting. Never wait
++        // for another request or read gaps between sparse page objects.
++        while (canBatch && queue.length) {
++            const [low, high] = queue[0]
++            if (end - begin + high - low > MAX_BATCH_BYTES) break
++            if (end === low) end = high
++            else if (begin === high) begin = low
++            else break
++            ranges.push(queue.shift())
++        }
++        let parts
++        try {
++            parts = await readBatch(file.slice(begin, end), begin, end, ranges)
++        } catch {
++            // Retry once at the original sizes in the same slot. Don't keep
++            // asking this provider for larger reads if it cannot serve them.
++            if (ranges.length > 1) canBatch = false
++            for (const [low, high, tries = 0] of ranges) {
++                if (signal.aborted) return
++                try {
++                    const part = await readRange(file.slice(low, high), high - low)
++                    if (!signal.aborted) transport.onDataRange(low, part)
++                } catch (error) {
++                    if (!opened) throw error
++                    // PDF.js keeps waiting and never asks again. Read it again
++                    // later, so that an open book streamed from a server
++                    // outlives a dropped connection.
++                    setTimeout(() => transport.requestDataRange(low, high, tries + 1),
++                        Math.min(1000 * 2 ** tries, 10000))
++                }
++            }
++            return
++        }
++        for (const [i, [low]] of ranges.entries()) {
++            if (signal.aborted) return
++            transport.onDataRange(low, parts[i])
++        }
++    }
+     const pump = () => {
+         while (active < MAX_CONCURRENT_RANGES && queue.length) {
+-            const [begin, end] = queue.shift()
+             active++
+-            file.slice(begin, end).arrayBuffer()
+-                .then(chunk => transport.onDataRange(begin, chunk))
+-                .finally(() => { active--; pump() })
++            read().catch(destroy).finally(() => { active--; pump() })
+         }
+     }
+-    transport.requestDataRange = (begin, end) => {
+-        queue.push([begin, end])
++    transport.requestDataRange = (begin, end, tries) => {
++        if (signal.aborted) return
++        queue.push([begin, end, tries])
+         pump()
+     }
+     const loadingTask = pdfjsLib.getDocument({
++        worker,
+         range: transport,
+         wasmUrl: pdfjsURL(''),
+         cMapUrl: pdfjsURL('cmaps/'),
+@@ -1259,8 +1505,18 @@
+         // on Android (pdf.js #18210; readest #8356).
+         ...(/Android/.test(navigator.userAgent) ? { useSystemFonts: false } : {}),
+     })
+-    const pdf = await loadingTask.promise
++    try {
++        pdf = await guard(() => loadingTask.promise)()
++        const book = await guard(makeBook)(pdf, signal, guard, destroy)
++        opened = true
++        return book
++    } catch (error) {
++        destroy(error)
++        throw error
++    }
++}
+ 
++const makeBook = async (pdf, signal, guard, destroy) => {
+     // Get viewport dimensions from first page for fixed-layout rendering
+     const firstPage = await pdf.getPage(1)
+     const firstViewport = firstPage.getViewport({ scale: 1 })
+@@ -1305,6 +1561,7 @@
+             return cached
+         }
+         const page = await pdf.getPage(i + 1)
++        if (signal.aborted) throw signal.reason
+         pageCache.set(i, page)
+ 
+         // Evict oldest pages when over limit, freeing internal page data
+@@ -1319,7 +1576,7 @@
+     }
+     book.sections = Array.from({ length: pdf.numPages }).map((_, i) => ({
+         id: i,
+-        load: async () => {
++        load: guard(async () => {
+             const cached = cache.get(i)
+             if (cached) {
+                 // Move to end for LRU ordering
+@@ -1327,7 +1584,15 @@
+                 cache.set(i, cached)
+                 return cached
+             }
+-            const url = await renderPage(await getPage(i))
++            const url = await renderPage(await getPage(i), false, signal)
++            if (signal.aborted) {
++                URL.revokeObjectURL(url.src)
++                throw signal.reason
++            }
++            const zoom = guard(url.onZoom)
++            url.onZoom = options => zoom(options).catch(error => {
++                if (error !== closed) throw error
++            })
+             cache.set(i, url)
+ 
+             // Evict oldest render results when over limit
+@@ -1339,8 +1604,8 @@
+             }
+ 
+             return url
+-        },
+-        createDocument: async () => {
++        }),
++        createDocument: guard(async () => {
+             const page = await getPage(i)
+             const doc = document.implementation.createHTMLDocument('')
+ 
+@@ -1364,7 +1629,7 @@
+                     textContentSource: await page.streamTextContent(),
+                     container: textLayer, viewport: page.getViewport({ scale: 1 }),
+                 })
+-                await textLayerInstance.render()
++                await waitForRender(textLayerInstance, signal)
+             } else {
+                 const content = await page.getTextContent()
+                 for (const item of content.items) {
+@@ -1376,21 +1641,21 @@
+                 }
+             }
+             return doc
+-        },
++        }),
+         size: 1000,
+     }))
+     book.isExternal = uri => /^\w+:/i.test(uri)
+     // TOC hrefs are JSON-encoded destinations (named or explicit); page-list
+     // hrefs are JSON-encoded page indices.
+-    book.resolveHref = async href => {
++    book.resolveHref = guard(async href => {
+         const parsed = JSON.parse(href)
+         if (typeof parsed === 'number') return { index: parsed }
+         const dest = typeof parsed === 'string'
+             ? await pdf.getDestination(parsed) : parsed
+         const index = await pdf.getPageIndex(dest[0])
+         return { index }
+-    }
+-    book.splitTOCHref = async href => {
++    })
++    book.splitTOCHref = guard(async href => {
+         if (!href) return [null, null]
+         const parsed = JSON.parse(href)
+         if (typeof parsed === 'number') return [parsed, null]
+@@ -1403,12 +1668,12 @@
+             console.warn('Error getting page index for href', href, e)
+             return [null, null]
+         }
+-    }
++    })
+     book.getTOCFragment = doc => doc.documentElement
+-    book.getCover = async () => renderPage(await pdf.getPage(1), true)
++    book.getCover = guard(async () => renderPage(await pdf.getPage(1), true, signal))
+     // Render a page to a small JPEG for thumbnail previews, with its longer
+     // edge scaled to `maxSize` pixels.
+-    book.getPageThumbnail = async (index, maxSize) => {
++    book.getPageThumbnail = guard(async (index, maxSize) => {
+         const page = await pdf.getPage(index + 1)
+         const { width, height } = page.getViewport({ scale: 1 })
+         const viewport = page.getViewport({ scale: maxSize / Math.max(width, height) })
+@@ -1416,7 +1681,8 @@
+         canvas.width = Math.ceil(viewport.width)
+         canvas.height = Math.ceil(viewport.height)
+         try {
+-            await startRender(page, { canvasContext: canvas.getContext('2d'), viewport }).promise
++            const task = startRender(page, { canvasContext: canvas.getContext('2d'), viewport })
++            await waitForRender(task, signal)
+         } catch (e) {
+             canvas.width = 0
+             canvas.height = 0
+@@ -1430,8 +1696,8 @@
+             canvas.height = 0
+             resolve(blob)
+         }, 'image/jpeg', 0.8))
+-    }
+-    book.destroy = () => {
++    })
++    signal.addEventListener('abort', () => {
+         // Clean up all cached canvases and revoke blob URLs
+         for (const [, entry] of cache) {
+             if (entry?.src) URL.revokeObjectURL(entry.src)
+@@ -1441,7 +1707,7 @@
+             page?.cleanup()
+         }
+         pageCache.clear()
+-        loadingTask.destroy()
+-    }
++    }, { once: true })
++    book.destroy = () => { destroy() }
+     return book
+ }
+diff --git a/comic-book.js b/comic-book.js
+--- a/comic-book.js
++++ b/comic-book.js
+@@ -73,24 +73,64 @@
+     }
+ }
+ 
++// Pages kept after the last frame showing them is gone, as many as a scrolled
++// strip holds. They are soon asked for again by a turn back, by spreads
++// regrouped around a wide page and by an image viewer going through the pages it
++// listed, and a streamed page would have to be downloaded again.
++const MAX_KEPT_PAGES = 12
++
+ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, file) => {
+     const cache = new Map()
+-    const urls = new Map()
++    const views = new Map()
++    let closed = false
+     const load = async name => {
+-        if (cache.has(name)) return cache.get(name)
+-        const src = URL.createObjectURL(await loadBlob(name))
++        if (cache.has(name)) return cache.get(name).page
++        const blob = await loadBlob(name)
++        if (closed) return null
++        if (cache.has(name)) return cache.get(name).page
++        const src = URL.createObjectURL(blob)
+         const page = URL.createObjectURL(
+             new Blob([`<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="margin: 0"><img src="${src}"></body></html>`], { type: 'text/html' }))
+-        urls.set(name, [src, page])
+-        cache.set(name, page)
++        cache.set(name, { src, page })
+         return page
+     }
+     const unload = name => {
+-        urls.get(name)?.forEach?.(url => URL.revokeObjectURL(url))
+-        urls.delete(name)
++        const urls = cache.get(name)
++        if (!urls) return
++        URL.revokeObjectURL(urls.src)
++        URL.revokeObjectURL(urls.page)
+         cache.delete(name)
+     }
+ 
++    const trim = kept => {
++        const unseen = [...cache.keys()].filter(name => !views.has(name))
++        for (const name of unseen.slice(0, Math.max(0, unseen.length - kept))) unload(name)
++    }
++
++    // A spread, another reader and a scrolling frame can share this image, so
++    // each holds the page from before it loads until its frame is gone.
++    const retain = name => {
++        views.set(name, (views.get(name) ?? 0) + 1)
++        return () => {
++            const left = views.get(name) - 1
++            if (left) {
++                views.set(name, left)
++                return
++            }
++            views.delete(name)
++            // The cache is in the order the pages were left.
++            const urls = cache.get(name)
++            if (urls) {
++                cache.delete(name)
++                cache.set(name, urls)
++            }
++            trim(MAX_KEPT_PAGES)
++            // Nothing shows the book: it closed, unless this tick brings the
++            // next frame, as when the spread it opens on is regrouped.
++            if (!views.size) setTimeout(() => { if (!views.size) trim(0) })
++        }
++    }
++
+     const exts = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.svg', '.jxl', '.avif']
+     // Compare paths segment by segment: sorting whole paths as strings puts
+     // "Chapter 0060 (2)/001.jpg" before "Chapter 0060/001.jpg" (a space sorts
+@@ -144,6 +184,7 @@
+     book.getCover = () => loadBlob(files[0])
+     book.sections = files.map(name => ({
+         id: name,
++        retain: () => retain(name),
+         load: () => load(name),
+         unload: () => unload(name),
+         size: getSize(name),
+@@ -154,8 +195,8 @@
+     book.splitTOCHref = href => [href, null]
+     book.getTOCFragment = doc => doc.documentElement
+     book.destroy = () => {
+-        for (const arr of urls.values())
+-            for (const url of arr) URL.revokeObjectURL(url)
++        closed = true
++        for (const name of cache.keys()) unload(name)
+     }
+     return book
+ }
+diff --git a/paginator.js b/paginator.js
+--- a/paginator.js
++++ b/paginator.js
+@@ -533,6 +533,12 @@
+     return range
+ }
+ 
++// The rect of an anchor's client rects that a page shows: when the start of a
++// range is immediately after a hyphen in the previous column, there is an
++// extra zero width rect in that column
++const pageRect = rects => Array.from(rects)
++    .find(r => r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0) || rects[0]
++
+ const makeRange = (doc, node, start, end = start) => {
+     const range = doc.createRange()
+     range.setStart(node, start)
+@@ -957,6 +963,8 @@
+     #columnCount = 1
+     #layout = {}
+     #contentPages = 0
++    // The pages of the text, from its start, that spread spacers leave blank
++    #blankPages = []
+     #bgImageSize = null
+     #breakTargets = []
+     // Blank pages, possibly half of one, before the content: see expand()
+@@ -965,9 +973,10 @@
+     // Settles when the load in progress ends, the view rendered or dropped
+     loading = Promise.resolve()
+     #endLoad = null
+-    constructor({ container, onExpand, beforeExpand, spread }) {
++    constructor({ container, onExpand, beforeExpand, onFonts, spread }) {
+         this.container = container
+         this.onExpand = onExpand
++        this.onFonts = onFonts
+         // Called before expand() gives the view its new size
+         this.beforeExpand = beforeExpand
+         // Where the view starts in the strip and its spine spread property:
+@@ -1013,6 +1022,22 @@
+     get contentPages() {
+         return this.#contentPages
+     }
++    // The text's pages leave out the blank pages spacers put before a page
++    // break. Which spacers a break needs depends on how the spreads pair up,
++    // so a place counted in text pages keeps its number either way.
++    get textPages() {
++        return this.#contentPages - this.#blankPages.length
++    }
++    // A page of the text, from its start, as the text page it shows
++    textPageOf(page) {
++        return page - this.#blankPages.filter(blank => blank < page).length
++    }
++    // and back
++    pageOfText(textPage) {
++        let page = textPage
++        for (const blank of this.#blankPages) if (blank <= page) page++
++        return page
++    }
+     // Whole blank pages before the content
+     get leadPages() {
+         return Math.floor(this.#lead)
+@@ -1109,6 +1134,15 @@
+                 // (see https://bugzilla.mozilla.org/show_bug.cgi?id=1832939)
+                 // until the bug is fixed we can at least account for font load
+                 this.fontReady = fontsReady(doc).then(() => this.expand())
++                // A later font can move text without resizing the body (Firefox).
++                doc.fonts?.addEventListener('loading', () => {
++                    const restore = this.onFonts?.()
++                    doc.fonts.ready.then(() => {
++                        if (this.document !== doc || doc !== this.#loadedDoc) return
++                        if (this.#column) this.expand()
++                        restore?.()
++                    })
++                })
+ 
+                 resolve()
+             }, { once: true })
+@@ -1417,6 +1451,21 @@
+         return [...targets].sort((a, b) =>
+             a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
+     }
++    // The page of the text a node starts on, from the text's start
++    #pageOf(node, columnSize) {
++        let rects
++        if (node.nodeType === Node.TEXT_NODE) {
++            const range = this.document.createRange()
++            range.selectNodeContents(node)
++            rects = range.getClientRects()
++        } else rects = node.getClientRects()
++        const rect = rects[0]
++        if (!rect) return null
++        const rootRect = this.document.documentElement.getBoundingClientRect()
++        const offset = this.#pagesDown ? rect.top - rootRect.top
++            : this.#rtl ? rootRect.right - rect.right : rect.left - rootRect.left
++        return Math.floor(offset * this.#zoom / columnSize + 0.01)
++    }
+     // In a spread, a forced break starts the next spread rather than the next
+     // page, as facing pages do in print (readest#6873): a block it would put on
+     // a later page of a spread gets empty pages before it, one spacer each.
+@@ -1427,7 +1476,6 @@
+     // spread.
+     #alignBreakTargets(columnSize, firstColumn) {
+         const doc = this.document
+-        const root = doc.documentElement
+         const startsParent = el => {
+             for (let n = el.parentElement.firstChild; n !== el; n = n.nextSibling)
+                 if (n.nodeType === Node.ELEMENT_NODE
+@@ -1438,20 +1486,7 @@
+             while (el.parentElement !== doc.body && startsParent(el)) el = el.parentElement
+             return el
+         }
+-        const rectsOf = node => {
+-            if (node.nodeType !== Node.TEXT_NODE) return node.getClientRects()
+-            const range = doc.createRange()
+-            range.selectNodeContents(node)
+-            return range.getClientRects()
+-        }
+-        const pageOf = node => {
+-            const rect = rectsOf(node)[0]
+-            if (!rect) return null
+-            const rootRect = root.getBoundingClientRect()
+-            const offset = this.#pagesDown ? rect.top - rootRect.top
+-                : this.#rtl ? rootRect.right - rect.right : rect.left - rootRect.left
+-            return Math.floor(offset * this.#zoom / columnSize + 0.01)
+-        }
++        const pageOf = node => this.#pageOf(node, columnSize)
+         const spacersBefore = el => {
+             const spacers = []
+             for (let s = el.previousElementSibling; s?.hasAttribute(SPREAD_SPACER);
+@@ -1802,13 +1837,16 @@
+             const otherSide = this.#pagesDown ? 'width' : 'height'
+             const columnSize = this.#size / this.#columnCount
+             const count = this.#columnCount
+-            const { startColumn = 0, pageSpread, continued } = this.spread?.() ?? {}
++            const { startColumn = 0, pageSpread, continued, endColumn, textSide } = this.spread?.() ?? {}
+             // A spine page-spread property puts the section's first page on
+             // that side of a spread (the left page is the first one, or the
+             // right one right to left); `center` starts a spread
+             const toSpread = (count - startColumn % count) % count
+             const secondPage = pageSpread === (this.#rtl ? 'left' : 'right') ? 1 : 0
+-            const lead = count > 1 && pageSpread ? (toSpread + secondPage) % count : 0
++            let lead = count > 1 && pageSpread ? (toSpread + secondPage) % count : 0
++            if (count > 1 && !pageSpread && textSide != null)
++                lead = ((textSide - startColumn) % count + count) % count
++            const keepsSide = !!pageSpread || this.#breakTargets.length > 0 || textSide != null
+             if (this.#breakTargets.length) this.#alignBreakTargets(columnSize, startColumn + lead)
+             const contentRect = this.#contentRange.getBoundingClientRect()
+             const rootRect = documentElement.getBoundingClientRect()
+@@ -1846,13 +1884,20 @@
+             // section doesn't fill all available columns.
+             const pageCount = Math.ceil(contentSize / columnSize)
+             this.#contentPages = pageCount
++            this.#blankPages = this.#breakTargets.length ? [...new Set([...this.document
++                .querySelectorAll(`[${SPREAD_SPACER}]`)].map(el => this.#pageOf(el, columnSize))
++                .filter(page => page != null && page >= 0 && page < pageCount))].sort((a, b) => a - b) : []
++            const ends = endColumn != null && count > 1
++            const toEnd = columns => ((endColumn - startColumn - columns) % count + count) % count
++            if (ends && !keepsSide) lead = toEnd(pageCount)
+             // A `center` section has its spreads to itself, and one shorter
+             // than a spread sits in the middle of it (readest#6676)
+             const center = count > 1 && pageSpread === 'center' && !continued
+             this.#lead = lead + (center && pageCount < count ? (count - pageCount) / 2 : 0)
+-            const columns = center
++            let columns = center
+                 ? Math.ceil((startColumn + lead + pageCount) / count) * count - startColumn
+                 : lead + pageCount
++            if (ends) columns += toEnd(columns)
+             const expandedSize = columns * columnSize
+             // Shift the content past the blank pages. The document's own rects
+             // include the shift, so selections and anchors map as before.
+@@ -2726,11 +2771,15 @@
+             startColumn: Math.round(this.#getViewOffset(index) / (this.size / this.columnCount)),
+             pageSpread: unit?.chunk === 0 ? this.sections[index]?.pageSpread : undefined,
+             continued: this.#continuesSection(index),
++            endColumn: this.#endColumns.get(index),
++            textSide: this.#textSides.get(index),
+         }
+     }
+     // A view that changed its number of pages moves every later view's start
+     // and so the side of a spread each later page falls on: lay those out
+     // again, in order (#viewSpread)
++    #endColumns = new Map()
++    #textSides = new Map()
+     #viewColumns = new Map()
+     #relayingOut = false
+     #layOutViewsAfter(index) {
+@@ -2758,7 +2807,7 @@
+         for (let c = chunk + 1; c < count; c++) if (!split?.isEmpty(c)) return true
+         return false
+     }
+-    #createView(index) {
++    #createView(index, keepPage = false) {
+         // Destroy existing view for this index if any
+         const existing = this.#views.get(index)
+         if (existing) {
+@@ -2766,14 +2815,39 @@
+             this.#container.removeChild(existing.element)
+             this.#views.delete(index)
+         }
++        if (!keepPage) {
++            for (const i of this.#endColumns.keys()) if (index < i) this.#endColumns.delete(i)
++            for (const i of this.#textSides.keys()) if (index <= i) this.#textSides.delete(i)
++        }
+         let offsetBeforeExpand = null
++        let spreadPlace = null
+         const view = new View({
+             container: this,
+             spread: () => this.#viewSpread(index),
+             beforeExpand: () => {
+                 offsetBeforeExpand = index < this.#primaryIndex && this.#foldsStripChange()
+                     ? this.containerPosition : null
++                spreadPlace = keepPage && !this.scrolled && index < this.#primaryIndex
++                    && !this.#relayingOut ? this.#spreadPlace() : null
+             },
++            // Capture only a still-current navigation anchor before the font reflows.
++            onFonts: () => {
++                const anchor = this.#anchor
++                const position = this.#anchoredAt
++                if (this.scrolled || position == null || index !== this.#primaryIndex
++                    || Math.abs(this.containerPosition - position) >= 1) return
++                return async () => {
++                    if (this.#fillPromise) await this.#fillPromise.catch(() => {})
++                    if (this.scrolled || this.#locked || this.#stabilizing
++                        || this.#views.get(index) !== view || this.#primaryIndex !== index
++                        || this.#anchor !== anchor) return
++                    // Do not jump back if the user navigated while the font loaded.
++                    if (this.#anchoredAt == null
++                        || Math.abs(this.containerPosition - this.#anchoredAt) >= 1) return
++                    this.#relocatedAt = null
++                    await this.#scrollToAnchor(anchor)
++                }
++            },
+             onExpand: () => {
+                 this.#layOutViewsAfter(index)
+                 this.#padLastPage()
+@@ -2781,6 +2855,7 @@
+                 // last relocate measured may no longer be on the page.
+                 if (index <= this.#primaryIndex) this.#relocatedAt = null
+                 this.#keepReadingPositionOnStripChange(index, offsetBeforeExpand)
++                if (spreadPlace) this.#restoreSpreadPlace(spreadPlace)
+                 // An expand for another reason, a late image, can come before
+                 // the iframe takes its new width: wait for the one at that width.
+                 if (index === this.#primaryIndex && this.#anchorOnFrameResize
+@@ -2867,6 +2942,8 @@
+         this.#views.delete(index)
+         this.#viewSizes.delete(index)
+         this.#viewColumns.delete(index)
++        this.#endColumns.delete(index)
++        this.#textSides.delete(index)
+         this.#layOutViewsAfter(index)
+         if (shift) this.containerPosition = position + shift
+         this.#padLastPage()
+@@ -3479,17 +3556,29 @@
+             page = Math.floor(Math.max(min, Math.min(max, center + snapOffset)) / size)
+         }
+         const dir = page < 0 ? -1 : page >= pages ? 1 : null
+-        const doGoTo = () => {
+-            if (!dir) return
++        const doGoTo = (turn = dir) => {
++            if (!turn) return
+             const sorted = this.#sortedViews
+-            const edgeIndex = dir < 0
++            const edgeIndex = turn < 0
+                 ? sorted[0]?.[0] ?? this.#primaryIndex
+                 : sorted[sorted.length - 1]?.[0] ?? this.#primaryIndex
+-            return this.#adjacentUnit(dir, edgeIndex).then(index => this.#goTo({
++            return this.#adjacentUnit(turn, edgeIndex).then(index => this.#goTo({
+                 index,
+-                anchor: dir < 0 ? () => 1 : () => 0,
++                anchor: turn < 0 ? () => 1 : () => 0,
+             }))
+         }
++        if (this.columnCount > 1 && !this.scrolled && (dir === -1 || (page < Math.round(Math.abs(interruptedTarget ?? this.#scrollBounds[0]) / this.size) && this.#hasPageToLoad(page)))) {
++            if (this.#vertical) this.#settleDrag(true)
++            const count = this.#goToCount
++            return this.#loadSpreadBefore().then(async () => {
++                if (count !== this.#goToCount || this.#touchState?.active) return
++                const target = this.#currentPage - 1
++                await this.#waitForPreviousSpread(target)
++                if (count !== this.#goToCount || this.#touchState?.active) return
++                return target >= 0 && !this.#hasPageToLoad(target)
++                    ? this.#scrollToPage(target, 'snap') : doGoTo(-1)
++            })
++        }
+         // Out of range — skip animation, go straight to adjacent section
+         if (dir) {
+             if (this.#vertical) {
+@@ -4630,10 +4719,7 @@
+         const rects = uncollapse(anchor)?.getClientRects?.()
+         // if anchor is an element or a range
+         if (rects) {
+-            // when the start of the range is immediately after a hyphen in the
+-            // previous column, there is an extra zero width rect in that column
+-            const rect = Array.from(rects)
+-                .find(r => r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0) || rects[0]
++            const rect = pageRect(rects)
+             // An anchor can have no client rects at all: a range over content
+             // that is entirely absolutely positioned (e.g. a Duokan fullscreen
+             // cover pins its only image) has no in-flow boxes. Bailing without
+@@ -4662,15 +4748,14 @@
+         const primaryView = this.#primaryView
+         if (!primaryView) return
+         const pagesBeforePrimary = this.#getPagesBeforeView(this.#primaryIndex)
+-        const textPages = primaryView.contentPages
++        const textPages = primaryView.textPages
+         // Same as the rect-less bail above: a section that measured zero
+         // content pages must still settle so #scrollBounds gets seeded.
+         if (!textPages) return this.#scrollToPage(pagesBeforePrimary, reason)
+         // textPages is in column units; convert to spread page for scrolling
+-        // past the blank pages a spine spread property puts before the text
+-        const newColumn = Math.round(anchor * (textPages - 1)) + primaryView.leadPages
+-        const newSpreadPage = Math.floor(newColumn / this.columnCount)
+-        await this.#scrollToPage(pagesBeforePrimary + newSpreadPage, reason, smooth)
++        const column = this.#textColumn(this.#primaryIndex)
++            + primaryView.pageOfText(Math.round(anchor * (textPages - 1)))
++        await this.#scrollToPage(Math.floor(column / this.columnCount), reason, smooth)
+         this.#focusDestination(focus)
+     }
+     // Focus the destination of a navigation the user asked for, so keyboard
+@@ -4715,6 +4800,11 @@
+     #getPagesBeforeView(index) {
+         return Math.floor(this.#getViewOffset(index) / this.size + 0.01)
+     }
++    #textColumn(index) {
++        const view = this.#views.get(index)
++        return Math.round(this.#getViewOffset(index) / (this.size / this.columnCount))
++            + (view?.leadPages ?? 0)
++    }
+     #getVisibleRange() {
+         const targetView = this.#primaryView
+         if (!targetView?.document) return
+@@ -4922,10 +5012,10 @@
+     // Where the page on screen starts in a view's text, and how much of it
+     // the page holds
+     #pageFraction(index, view) {
+-        // page is in spread units, contentPages is in column units
++        // Page is in spread units; text pages exclude forced blank columns.
+         const localPage = this.#renderedPage - this.#getPagesBeforeView(index)
+-        const localColumn = localPage * this.columnCount - view.leadPages
+-        const textPages = view.contentPages
++        const localColumn = view.textPageOf(this.#renderedPage * this.columnCount - this.#textColumn(index))
++        const textPages = view.textPages
+         return {
+             localPage,
+             fraction: textPages > 0 ? Math.max(0, Math.min(1, localColumn / textPages)) : 0,
+@@ -4965,6 +5055,65 @@
+             atEnd: this.atEnd,
+         }
+     }
++    // Reopen the saved CFI on its original spread.
++    #startSpreadAtTarget(index, anchor) {
++        const count = this.columnCount
++        const view = this.#views.get(index)
++        if (this.scrolled || count < 2 || !view || this.#views.size > 1
++            || this.noPreload || this.noContinuousScroll
++            || this.#viewSpread(index).pageSpread) return
++        const prev = this.#adjacentIndex(-1, index)
++        if (prev == null || this.#viewSpread(prev).pageSpread === 'center') return
++        const rects = uncollapse(anchor)?.getClientRects?.()
++        const rect = rects && pageRect(rects)
++        if (!rect) return
++        const side = Math.floor(this.#getRectMapper(view)(rect).left
++            / (this.size / count) + 0.01) % count
++        if (!side) return
++        this.#textSides.set(index, (count - side) % count)
++        view.expand()
++    }
++    #spreadPlace() {
++        if (!this.#primaryView || !this.size || this.scrolled) return null
++        return {
++            index: this.#primaryIndex, count: this.#goToCount,
++            column: this.#renderedPage * this.columnCount - this.#textColumn(this.#primaryIndex),
++            anchored: this.#anchoredAt === this.containerPosition,
++        }
++    }
++    #restoreSpreadPlace(place) {
++        if (place.count !== this.#goToCount || !this.#views.has(place.index) || !this.size) return
++        const page = Math.max(0, Math.floor((this.#textColumn(place.index) + place.column) / this.columnCount))
++        const offset = this.size * page * (this.#rtl && !this.#vertical ? -1 : 1)
++        this.containerPosition = offset
++        this.#scrollBounds = [offset, this.atStart ? 0 : this.size, this.atEnd ? 0 : this.size]
++        if (place.anchored) this.#anchoredAt = this.containerPosition
++    }
++    #prevSpreadSection() {
++        if (this.scrolled || this.noPreload || this.noContinuousScroll || this.columnCount < 2) return
++        const first = this.#sortedViews[0]?.[0]
++        const prev = first == null ? null : this.#adjacentIndex(-1, first)
++        if (prev != null && this.#isSameDirection(prev)) return prev
++    }
++    #hasPageToLoad(page) {
++        return page === 0 && !!this.#sortedViews[0]?.[1].leadPages && this.#prevSpreadSection() != null
++    }
++    async #loadSpreadBefore() {
++        const count = this.#goToCount
++        if (this.#fillPromise) await this.#fillPromise.catch(() => {})
++        for (let tried, index; count === this.#goToCount
++            && (this.#currentPage < 1 || this.#hasPageToLoad(this.#currentPage - 1))
++            && (index = this.#prevSpreadSection()) != null && index !== tried;) {
++            tried = index
++            await this.#loadAdjacentSection(index, { keepPage: true, count })
++            if (!this.#views.has(index)) break
++        }
++    }
++    async #waitForPreviousSpread(page) {
++        if (page < 0) return
++        const view = this.#views.get(this.#viewAt(page * this.size))
++        if (view && !view.rendered) await view.loading
++    }
+     // `count` is the jump's #goToCount: a jump made since goes where it was asked to
+     async #display(promise, count) {
+         this.#stabilizing = true
+@@ -5014,27 +5163,18 @@
+                 },
+             }))
+         }
+-        // Pre-load previous section when needed:
+-        // - Short primary alignment (section shorter than one spread)
+-        // - Scrolled mode with anchor in top half — so the user can
+-        //   scroll backward into the previous section immediately
+         const primaryView = this.#primaryView
+-        if (!this.noPreload && !this.noContinuousScroll && primaryView) {
+-            const needsPrev = (primaryView.contentPages > 0 && primaryView.contentPages < this.columnCount)
+-            if (needsPrev || this.scrolled) {
+-                const sorted = this.#sortedViews
+-                const firstIndex = sorted[0]?.[0]
+-                if (firstIndex != null) {
+-                    const prevIdx = this.#adjacentIndex(-1, firstIndex)
+-                    if (prevIdx != null && this.#isSameDirection(prevIdx)) {
+-                        await this.#loadAdjacentSection(prevIdx)
+-                    }
+-                }
+-            }
+-        }
+-        if (count !== this.#goToCount) return
++        if (count !== this.#goToCount || !primaryView) return
+         const resolvedAnchor = (typeof anchor === 'function'
+             ? anchor(primaryView.document) : anchor) ?? 0
++        if (src) this.#startSpreadAtTarget(index, resolvedAnchor)
++        // Paginated opens reveal the target before adding a preceding chapter.
++        if (this.scrolled && !this.noPreload && !this.noContinuousScroll) {
++            const first = this.#sortedViews[0]?.[0]
++            const prev = first == null ? null : this.#adjacentIndex(-1, first)
++            if (prev != null && this.#isSameDirection(prev)) await this.#loadAdjacentSection(prev)
++        }
++        if (count !== this.#goToCount) return
+         await this.#scrollToAnchor(resolvedAnchor, select ? 'selection' : 'navigation', false, focus)
+         if (hasFocus && this.#bookMayTakeFocus()) this.focusView()
+         // Reveal content now that primary section is positioned
+@@ -5052,7 +5192,7 @@
+         this.#fillPromise.then(() => { this.#stabilizing = false })
+     }
+     // Load an adjacent section without changing primary index
+-    async #loadAdjacentSection(index) {
++    async #loadAdjacentSection(index, { keepPage = false, count = this.#goToCount } = {}) {
+         if (this.#views.has(index) || !this.#canGoToIndex(index)) return
+         const unit = this.#units[index]
+         if (unit?.count > 1) await this.#splitSection(unit.spine)
+@@ -5067,6 +5207,10 @@
+             // between them (readest/readest#7883).
+             const sorted = this.#sortedViews
+             const firstIndex = sorted[0]?.[0]
++            if (keepPage && (count !== this.#goToCount || index !== this.#prevSpreadSection())) {
++                section.unload?.()
++                return
++            }
+             if (firstIndex != null && index !== this.#adjacentIndex(-1, firstIndex)
+                 && index !== this.#adjacentIndex(1, sorted.at(-1)[0])) {
+                 section.unload?.()
+@@ -5080,7 +5224,11 @@
+             // before the insertion so it can be restored once the view renders.
+             const isPrepend = this.scrolled && firstIndex != null && index < firstIndex
+             startBefore = isPrepend ? this.#renderedStart : 0
+-            const view = this.#createView(index)
++            const place = keepPage ? this.#spreadPlace() : null
++            if (keepPage && !this.#viewSpread(firstIndex).pageSpread)
++                this.#endColumns.set(index, this.#views.get(firstIndex).leadPages)
++            const view = this.#createView(index, keepPage)
++            if (place) this.#restoreSpreadPlace(place)
+             const compensatePrepend = () => {
+                 if (!isPrepend) return
+                 const addedSize = view.element.getBoundingClientRect()[this.sideProp]
+@@ -5197,22 +5345,6 @@
+             const minPages = 5
+             const maxSections = 8
+ 
+-            // If the primary section is shorter than one spread and
+-            // there's no section already loaded before it, load the
+-            // previous section to fill the leading columns
+-            const primaryView = this.#primaryView
+-            if (primaryView && primaryView.contentPages > 0
+-                && primaryView.contentPages < this.columnCount) {
+-                const sorted = this.#sortedViews
+-                const firstIndex = sorted[0]?.[0]
+-                if (firstIndex != null && firstIndex >= this.#primaryIndex) {
+-                    const prevIdx = this.#adjacentIndex(-1, firstIndex)
+-                    if (prevIdx != null && this.#isSameDirection(prevIdx)) {
+-                        await this.#loadAdjacentSection(prevIdx)
+-                    }
+-                }
+-            }
+-
+             // Load forward sections until we have enough pages ahead
+             let iterations = 0
+             while (this.#views.size < maxSections && iterations < maxSections) {
+@@ -5314,27 +5446,14 @@
+             const primaryView = this.#primaryView
+             const resolvedAnchor = (typeof anchor === 'function'
+                 ? anchor(primaryView.document) : anchor) ?? 0
+-            // Pre-load the previous section so the user can move backward right
+-            // away: a short paginated primary needs it to fill the leading
+-            // columns; scrolled mode needs it so scrolling up reveals the
+-            // previous section instead of dead-ending at the top (the debounced
+-            // backward-preload can't cover this — it bails while navigation is
+-            // stabilizing). Paginated must load it before revealing; scrolled
+-            // mode loads it after the scroll so the transition stays instant,
+-            // with #loadAdjacentSection compensation keeping the viewport
+-            // anchored as the section is inserted above.
+-            const needsPrev = primaryView && primaryView.contentPages > 0
+-                && primaryView.contentPages < this.columnCount
+             const loadPrev = async () => {
+                 if (this.noPreload || this.noContinuousScroll) return
+-                if (!(needsPrev || this.scrolled)) return
+                 const firstIndex = this.#sortedViews[0]?.[0]
+                 if (firstIndex == null) return
+                 const prevIdx = this.#adjacentIndex(-1, firstIndex)
+                 if (prevIdx != null && this.#isSameDirection(prevIdx))
+                     await this.#loadAdjacentSection(prevIdx)
+             }
+-            if (!this.scrolled) await loadPrev()
+             if (count !== this.#goToCount) return
+             await this.#scrollToAnchor(resolvedAnchor, select ? 'selection' : 'navigation', false, focus)
+             if (this.scrolled) await loadPrev()
+@@ -5407,6 +5526,7 @@
+         // straight to the previous section
+         if (page < 0) return this.#adjacentIndex(-1,
+             this.#sortedViews[0]?.[0] ?? this.#primaryIndex) == null ? undefined : true
++        if (this.#hasPageToLoad(page)) return true
+         return this.#scrollToPage(page, 'page', true)
+     }
+     #scrollNext(distance) {
+@@ -5469,7 +5589,13 @@
+         if (this.#locked) return
+         this.#locked = true
+         const prev = dir === -1
+-        const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
++        if (prev && !this.scrolled) await this.#waitForPreviousSpread(this.#currentPage - 1)
++        let shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
++        if (shouldGo && prev && !this.scrolled && this.columnCount > 1) {
++            await this.#loadSpreadBefore()
++            await this.#waitForPreviousSpread(this.#currentPage - 1)
++            shouldGo = await this.#scrollPrev(distance)
++        }
+         if (shouldGo) {
+             // Wait for any in-progress background pre-loading to complete —
+             // it may already be loading the section we need, so awaiting

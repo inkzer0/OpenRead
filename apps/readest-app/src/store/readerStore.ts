@@ -146,6 +146,9 @@ function saveBookViewSettings(key: string, viewState: ViewState, viewSettings: V
           config: {
             ...bookData.config,
             updatedAt: Date.now(),
+            ...(process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1'
+              ? { viewSettingsUpdatedAt: Date.now() }
+              : {}),
             // The sidebar tab is written to the book config only, so keep
             // it rather than the live copy's stale value (#6836).
             viewSettings: {
@@ -445,6 +448,12 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
 
       const isFixedLayout =
         bookDoc.rendition?.layout === 'pre-paginated' || FIXED_LAYOUT_FORMATS.has(book.format);
+      // Closing while the async load is pending must not recreate a view.
+      if (!get().viewStates[key]) {
+        const currentDoc = useBookDataStore.getState().booksData[id]?.bookDoc;
+        if (bookDoc !== bookData?.bookDoc && bookDoc !== currentDoc) await bookDoc.destroy?.();
+        return;
+      }
       const newBookData: BookData = { id, book, file, config, bookDoc, docFormat, isFixedLayout };
       useBookDataStore.setState((state) => ({
         booksData: {
@@ -479,6 +488,7 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       }));
     } catch (error) {
       console.error(error);
+      if (!get().viewStates[key]) return;
       set((state) => ({
         viewStates: {
           ...state.viewStates,
@@ -559,7 +569,7 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
     // Lightweight library update — O(1) lookup, no array copy, no refreshGroups
     const { getBookByHash, updateBookProgress } = useLibraryStore.getState();
     const existingBook = getBookByHash(id);
-    if (existingBook) {
+    if (existingBook && !existingBook.deletedAt && !viewState.previewMode) {
       let newReadingStatus = existingBook.readingStatus;
       if (existingBook.readingStatus === 'unread') {
         newReadingStatus = undefined;
@@ -574,12 +584,15 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
     // config — secondary views in a parallel layout shouldn't overwrite
     // it. Skip the bookDataStore write entirely when not primary to spare
     // its subscribers a re-render.
-    if (viewState.isPrimary) {
+    if (viewState.isPrimary && !viewState.previewMode) {
       useBookDataStore.setState((state) => {
         const existing = state.booksData[id];
         if (!existing) return state;
         const old = existing.config;
-        const progressClock = old?.readingProgressUpdatedAt ?? old?.updatedAt ?? 0;
+        const progressClock =
+          old?.readingProgressUpdatedAt ?? (old?.location ? old.updatedAt : 0) ?? 0;
+        // The first relocation only restores the saved position; it is not a new read.
+        const initialRelocate = !getBookProgress(key) || !viewState.inited;
         return {
           booksData: {
             ...state.booksData,
@@ -592,7 +605,7 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
                 ...(process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1'
                   ? {
                       readingProgressUpdatedAt:
-                        old?.location === location
+                        initialRelocate || viewState.previewMode || old?.location === location
                           ? progressClock
                           : Math.max(Date.now(), progressClock + 1),
                     }

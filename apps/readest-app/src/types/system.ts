@@ -86,6 +86,12 @@ export interface SaveLibraryBooksOptions {
    * default merge-floor protects against silently dropping books on disk.
    */
   replace?: boolean;
+  /** Restore only the changes made against this pre-extraction snapshot. */
+  restoreBase?: ReadonlyMap<string, Book>;
+  /** A live cloud record explicitly superseding a known local deletion. */
+  reviveHash?: string;
+  /** Receives the actual merged rows only after the library save succeeds. */
+  onSaved?: (books: Book[]) => void;
   /**
    * Reject when Android storage permission is denied instead of only logging.
    * Use when subsequent state changes depend on this write having completed.

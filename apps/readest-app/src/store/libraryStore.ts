@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { Book, BookGroupType, ReadingStatus } from '@/types/book';
+import type { AppService } from '@/types/system';
 import { EnvConfigType, isTauriAppPlatform } from '@/services/environment';
 import { BOOK_UNGROUPED_NAME } from '@/services/constants';
 import { md5Fingerprint } from '@/utils/md5';
@@ -69,6 +70,49 @@ function buildHashIndex(books: Book[]): Map<string, number> {
   return index;
 }
 
+// Reconcile the committed shelf, not the submitted snapshot. Preserve edits
+// made in this tab while the write waited and avoid reviving a disk tombstone.
+export function reconcileSavedLibrary(before: Book[], submitted: Book[], saved: Book[]) {
+  const state = useLibraryStore.getState();
+  const original = new Map(before.map((book) => [book.hash, book]));
+  const pending = new Map(submitted.map((book) => [book.hash, book]));
+  const live = new Map(state.library.map((book) => [book.hash, book]));
+  const persisted = new Set(saved.map((book) => book.hash));
+  const next: Book[] = [];
+  for (const row of saved) {
+    const current = live.get(row.hash);
+    const prior = original.get(row.hash);
+    if (!current && prior) continue; // Removed from memory after this save began.
+    if (current && current !== prior) {
+      next.push(current);
+      continue;
+    }
+    const source = pending.get(row.hash) ?? current;
+    next.push(
+      !row.deletedAt &&
+        source?.coverHash === row.coverHash &&
+        source?.coverUpdatedAt === row.coverUpdatedAt &&
+        source?.coverDownloadedAt === row.coverDownloadedAt
+        ? { ...row, coverImageUrl: source?.coverImageUrl }
+        : row,
+    );
+  }
+  for (const current of live.values()) {
+    if (!persisted.has(current.hash) && current !== original.get(current.hash)) next.push(current);
+  }
+  state.setLibrary(next);
+}
+
+async function saveStoreLibrary(appService: AppService, submitted: Book[]) {
+  if (process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] !== '1') {
+    await appService.saveLibraryBooks(submitted);
+    return;
+  }
+  let saved: Book[] | undefined;
+  await appService.saveLibraryBooks(submitted, { onSaved: (rows) => (saved = rows) });
+  if (saved) reconcileSavedLibrary(submitted, submitted, saved);
+}
+
 export const useLibraryStore = create<LibraryState>((set, get) => ({
   library: [],
   libraryLoaded: false,
@@ -106,18 +150,26 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   setCheckLastOpenBooks: (check) => set({ checkLastOpenBooks: check }),
   setCheckPendingLaunchLink: (check) => set({ checkPendingLaunchLink: check }),
   setLibrary: (books) => {
+    const visibleLibrary = books.filter((book) => !book.deletedAt);
+    const hashIndex = buildHashIndex(books);
     const coverThumbnails = new Map(get().coverThumbnails);
-    const liveCoverHashes = new Map(
-      books.filter((book) => !book.deletedAt).map((book) => [book.hash, book.coverHash ?? null]),
-    );
-    for (const [hash, thumbnail] of coverThumbnails) {
-      if (liveCoverHashes.get(hash) !== thumbnail.coverHash) coverThumbnails.delete(hash);
+    if (coverThumbnails.size) {
+      // A deleted copy can follow a live book with the same hash.
+      const source = hashIndex.size === books.length ? books : visibleLibrary;
+      const index = source === books ? hashIndex : buildHashIndex(source);
+      for (const [hash, thumbnail] of coverThumbnails) {
+        const idx = index.get(hash);
+        const book = idx === undefined ? undefined : source[idx];
+        if (!book || book.deletedAt || (book.coverHash ?? null) !== thumbnail.coverHash) {
+          coverThumbnails.delete(hash);
+        }
+      }
     }
     set({
       library: books,
       libraryLoaded: true,
-      hashIndex: buildHashIndex(books),
-      visibleLibrary: books.filter((b) => !b.deletedAt),
+      hashIndex,
+      visibleLibrary,
       coverThumbnails,
     });
     get().refreshGroups();
@@ -178,7 +230,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       hashIndex: buildHashIndex(newLibrary),
       visibleLibrary: newLibrary.filter((b) => !b.deletedAt),
     });
-    await appService.saveLibraryBooks(newLibrary);
+    await saveStoreLibrary(appService, newLibrary);
   },
   updateBooks: async (
     envConfig: EnvConfigType,
@@ -214,7 +266,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
     if (!options?.skipSave) {
       const appService = await envConfig.getAppService();
-      await appService.saveLibraryBooks(newLibrary);
+      await saveStoreLibrary(appService, newLibrary);
     }
   },
 

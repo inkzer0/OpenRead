@@ -136,7 +136,7 @@ describe('offline Audiobookshelf downloads (#6256)', () => {
 
     expect(downloadAbsForOfflineMock).toHaveBeenCalledWith(
       appService,
-      book,
+      expect.objectContaining({ hash: book.hash, absDownloadedAt: expect.any(Number) }),
       expect.any(Function),
       expect.any(AbortSignal),
     );
@@ -145,6 +145,7 @@ describe('offline Audiobookshelf downloads (#6256)', () => {
       expect.objectContaining({ hash: 'hash1', absDownloadedAt: expect.any(Number) }),
     );
     // `downloadedAt` drives cloud upload/share affordances; an ABS copy is not that.
+    expect(book.absDownloadedAt).toBeUndefined();
     expect(book.downloadedAt).toBeUndefined();
     expect(useTransferStore.getState().transfers[id!]!.status).toBe('completed');
   });
