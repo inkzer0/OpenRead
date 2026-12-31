@@ -301,7 +301,18 @@ export class FileSyncEngine {
   /** Read the remote config without taking a snapshot of the local one. */
   async readBookConfig(book: Book) {
     const path = buildBookConfigPath(this.provider.rootPath, book.hash);
-    return parseRemotePayload(await this.provider.readText(path));
+    const text = await this.provider.readText(path);
+    const remote = parseRemotePayload(text);
+    // OpenRead conditional storage distinguishes a missing object from an
+    // unreadable existing object. Do not advance a sync cursor for the latter.
+    if (
+      this.provider.readVersionedText &&
+      text !== null &&
+      (!remote?.config || remote.bookHash !== book.hash || !Array.isArray(remote.booknotes))
+    ) {
+      throw new FileSyncError('Remote book config is invalid; left unchanged', 'CONFLICT');
+    }
+    return remote;
   }
 
   /**
@@ -1135,6 +1146,10 @@ export class FileSyncEngine {
               }
             } catch (e) {
               console.warn('file sync: config download failed', rb.hash, e);
+              // The indexed row carries the remote config cursor. Defer adding
+              // it until the config is durable; the outer catch clears the
+              // discovery cache so unchanged remote indexes are retried.
+              if (options.indexedBooksOnly) throw e;
             }
 
             rb.uploadedAt = rb.uploadedAt ?? Date.now();
@@ -1392,6 +1407,10 @@ export class FileSyncEngine {
                     }
                   } catch (e) {
                     console.warn('file sync: config pull-merge failed', book.hash, e);
+                    // Preserve the previous remote cursor when the local merge
+                    // cannot be persisted. Otherwise this device skips the
+                    // missing peer changes once the index catches up.
+                    if (options.indexedBooksOnly) throw e;
                   }
                 }
                 await this.pushBookConfig(book, configToPush, options.deviceId);

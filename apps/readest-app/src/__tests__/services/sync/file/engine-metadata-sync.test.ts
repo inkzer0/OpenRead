@@ -548,3 +548,129 @@ test.each([
       .sort(),
   ).toEqual(['local', 'peer']);
 });
+const auditProvider = (remote: Book, config: RemoteBookConfig, malformed = false) => {
+  let idx = makeRemoteIndex(remote),
+    etag = 1,
+    raw = malformed ? '{' : JSON.stringify(config);
+  const provider = makeProvider(idx, config, {});
+  provider.head = async (path) => (path.endsWith('library.json') ? { etag: String(etag) } : null);
+  provider.readText = async (path) =>
+    path.endsWith('library.json') ? JSON.stringify(idx) : path.endsWith('config.json') ? raw : null;
+  provider.readVersionedText = async (path) => ({
+    text: await provider.readText(path),
+    etag: String(etag),
+    conditional: true,
+  });
+  provider.writeVersionedText = async (path, body, expected) => {
+    expect(expected).toBe(String(etag));
+    if (path.endsWith('library.json')) idx = JSON.parse(body);
+    else if (path.endsWith('config.json')) raw = body;
+    etag++;
+  };
+  return {
+    provider,
+    repair: () => {
+      raw = JSON.stringify(config);
+    },
+    index: () => idx,
+    config: () => JSON.parse(raw),
+  };
+};
+const auditOpts = {
+  strategy: 'silent' as const,
+  indexedBooksOnly: true,
+  syncBooks: true,
+  deviceId: 'pc',
+};
+const auditRemote = makeRemoteConfig({
+  config: { updatedAt: 200 },
+  booknotes: [makeNote('peer', 200)],
+});
+test('conditional R2: malformed config repaired without index change must be pulled', async () => {
+  let row = makeLocalBook({ updatedAt: 100 });
+  const h = auditProvider(makeLocalBook({ updatedAt: 200 }), auditRemote, true);
+  let localConfig: BookConfig = { updatedAt: 100, booknotes: [makeNote('local', 100)] };
+  const engine = new FileSyncEngine(
+    h.provider,
+    makeStore({
+      loadConfig: async () => localConfig,
+      saveBookConfig: async (_, c) => {
+        localConfig = c;
+      },
+      updateBookMetadata: async (b) => {
+        row = b;
+      },
+    }),
+  );
+  const first = await engine.syncLibrary([row], auditOpts);
+  h.repair();
+  await engine.syncLibrary([row], auditOpts);
+  expect({
+    failures: first.failures,
+    pulled: localConfig.booknotes?.map((n) => n.id).sort(),
+  }).toEqual({ failures: 1, pulled: ['local', 'peer'] });
+});
+test('conditional R2: newer local edit retries when merged config cannot be saved', async () => {
+  const row = makeLocalBook({ updatedAt: 300 });
+  const h = auditProvider(makeLocalBook({ updatedAt: 200 }), auditRemote);
+  let localConfig: BookConfig = { updatedAt: 300, booknotes: [makeNote('local', 300)] };
+  const save = vi
+    .fn(async (_: Book, c: BookConfig) => {
+      localConfig = c;
+    })
+    .mockRejectedValueOnce(new Error('temporary save'));
+  const engine = new FileSyncEngine(
+    h.provider,
+    makeStore({ loadConfig: async () => localConfig, saveBookConfig: save }),
+  );
+  const first = await engine.syncLibrary([row], auditOpts);
+  await engine.syncLibrary([row], auditOpts);
+  expect({
+    failures: first.failures,
+    pulled: localConfig.booknotes?.map((n) => n.id).sort(),
+  }).toEqual({ failures: 1, pulled: ['local', 'peer'] });
+});
+test('conditional R2: a newly discovered remote book retries its config after temporary read failure', async () => {
+  const h = auditProvider(makeLocalBook({ updatedAt: 200 }), auditRemote);
+  h.provider.list = async () => [
+    {
+      name: 'Old Title.epub',
+      path: '/Readest/books/h1/Old Title.epub',
+      isDirectory: false,
+      size: 100,
+    },
+  ];
+  const read = h.provider.readText;
+  let fail = true;
+  h.provider.readText = async (path) => {
+    if (fail && path.endsWith('config.json')) {
+      fail = false;
+      throw new Error('temporary connection failure');
+    }
+    return read(path);
+  };
+  let rows: Book[] = [];
+  let localConfig: BookConfig = { updatedAt: 0, booknotes: [] };
+  const engine = new FileSyncEngine(
+    h.provider,
+    makeStore({
+      loadConfig: async () => localConfig,
+      saveBookConfig: async (_, c) => {
+        localConfig = c;
+      },
+      addBookToLibrary: async (b) => {
+        rows = [b];
+      },
+      updateBookMetadata: async (b) => {
+        rows = [b];
+      },
+    }),
+  );
+  const first = await engine.syncLibrary(rows, auditOpts);
+  await engine.syncLibrary(rows, auditOpts);
+  expect({
+    failures: first.failures,
+    bookCount: rows.length,
+    pulled: localConfig.booknotes?.map((n) => n.id),
+  }).toEqual({ failures: 1, bookCount: 1, pulled: ['peer'] });
+});
