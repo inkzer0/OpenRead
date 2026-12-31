@@ -1241,7 +1241,29 @@ diff --git a/comic-book.js b/comic-book.js
 diff --git a/paginator.js b/paginator.js
 --- a/paginator.js
 +++ b/paginator.js
-@@ -965,9 +965,10 @@
+@@ -533,6 +533,12 @@
+     return range
+ }
+ 
++// The rect of an anchor's client rects that a page shows: when the start of a
++// range is immediately after a hyphen in the previous column, there is an
++// extra zero width rect in that column
++const pageRect = rects => Array.from(rects)
++    .find(r => r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0) || rects[0]
++
+ const makeRange = (doc, node, start, end = start) => {
+     const range = doc.createRange()
+     range.setStart(node, start)
+@@ -957,6 +963,8 @@
+     #columnCount = 1
+     #layout = {}
+     #contentPages = 0
++    // The pages of the text, from its start, that spread spacers leave blank
++    #blankPages = []
+     #bgImageSize = null
+     #breakTargets = []
+     // Blank pages, possibly half of one, before the content: see expand()
+@@ -965,9 +973,10 @@
      // Settles when the load in progress ends, the view rendered or dropped
      loading = Promise.resolve()
      #endLoad = null
@@ -1253,7 +1275,30 @@ diff --git a/paginator.js b/paginator.js
          // Called before expand() gives the view its new size
          this.beforeExpand = beforeExpand
          // Where the view starts in the strip and its spine spread property:
-@@ -1109,6 +1110,15 @@
+@@ -1013,6 +1022,22 @@
+     get contentPages() {
+         return this.#contentPages
+     }
++    // The text's pages leave out the blank pages spacers put before a page
++    // break. Which spacers a break needs depends on how the spreads pair up,
++    // so a place counted in text pages keeps its number either way.
++    get textPages() {
++        return this.#contentPages - this.#blankPages.length
++    }
++    // A page of the text, from its start, as the text page it shows
++    textPageOf(page) {
++        return page - this.#blankPages.filter(blank => blank < page).length
++    }
++    // and back
++    pageOfText(textPage) {
++        let page = textPage
++        for (const blank of this.#blankPages) if (blank <= page) page++
++        return page
++    }
+     // Whole blank pages before the content
+     get leadPages() {
+         return Math.floor(this.#lead)
+@@ -1109,6 +1134,15 @@
                  // (see https://bugzilla.mozilla.org/show_bug.cgi?id=1832939)
                  // until the bug is fixed we can at least account for font load
                  this.fontReady = fontsReady(doc).then(() => this.expand())
@@ -1269,11 +1314,143 @@ diff --git a/paginator.js b/paginator.js
  
                  resolve()
              }, { once: true })
-@@ -2773,6 +2783,24 @@
+@@ -1417,6 +1451,21 @@
+         return [...targets].sort((a, b) =>
+             a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
+     }
++    // The page of the text a node starts on, from the text's start
++    #pageOf(node, columnSize) {
++        let rects
++        if (node.nodeType === Node.TEXT_NODE) {
++            const range = this.document.createRange()
++            range.selectNodeContents(node)
++            rects = range.getClientRects()
++        } else rects = node.getClientRects()
++        const rect = rects[0]
++        if (!rect) return null
++        const rootRect = this.document.documentElement.getBoundingClientRect()
++        const offset = this.#pagesDown ? rect.top - rootRect.top
++            : this.#rtl ? rootRect.right - rect.right : rect.left - rootRect.left
++        return Math.floor(offset * this.#zoom / columnSize + 0.01)
++    }
+     // In a spread, a forced break starts the next spread rather than the next
+     // page, as facing pages do in print (readest#6873): a block it would put on
+     // a later page of a spread gets empty pages before it, one spacer each.
+@@ -1427,7 +1476,6 @@
+     // spread.
+     #alignBreakTargets(columnSize, firstColumn) {
+         const doc = this.document
+-        const root = doc.documentElement
+         const startsParent = el => {
+             for (let n = el.parentElement.firstChild; n !== el; n = n.nextSibling)
+                 if (n.nodeType === Node.ELEMENT_NODE
+@@ -1438,20 +1486,7 @@
+             while (el.parentElement !== doc.body && startsParent(el)) el = el.parentElement
+             return el
+         }
+-        const rectsOf = node => {
+-            if (node.nodeType !== Node.TEXT_NODE) return node.getClientRects()
+-            const range = doc.createRange()
+-            range.selectNodeContents(node)
+-            return range.getClientRects()
+-        }
+-        const pageOf = node => {
+-            const rect = rectsOf(node)[0]
+-            if (!rect) return null
+-            const rootRect = root.getBoundingClientRect()
+-            const offset = this.#pagesDown ? rect.top - rootRect.top
+-                : this.#rtl ? rootRect.right - rect.right : rect.left - rootRect.left
+-            return Math.floor(offset * this.#zoom / columnSize + 0.01)
+-        }
++        const pageOf = node => this.#pageOf(node, columnSize)
+         const spacersBefore = el => {
+             const spacers = []
+             for (let s = el.previousElementSibling; s?.hasAttribute(SPREAD_SPACER);
+@@ -1802,13 +1837,16 @@
+             const otherSide = this.#pagesDown ? 'width' : 'height'
+             const columnSize = this.#size / this.#columnCount
+             const count = this.#columnCount
+-            const { startColumn = 0, pageSpread, continued } = this.spread?.() ?? {}
++            const { startColumn = 0, pageSpread, continued, endColumn, textSide } = this.spread?.() ?? {}
+             // A spine page-spread property puts the section's first page on
+             // that side of a spread (the left page is the first one, or the
+             // right one right to left); `center` starts a spread
+             const toSpread = (count - startColumn % count) % count
+             const secondPage = pageSpread === (this.#rtl ? 'left' : 'right') ? 1 : 0
+-            const lead = count > 1 && pageSpread ? (toSpread + secondPage) % count : 0
++            let lead = count > 1 && pageSpread ? (toSpread + secondPage) % count : 0
++            if (count > 1 && !pageSpread && textSide != null)
++                lead = ((textSide - startColumn) % count + count) % count
++            const keepsSide = !!pageSpread || this.#breakTargets.length > 0 || textSide != null
+             if (this.#breakTargets.length) this.#alignBreakTargets(columnSize, startColumn + lead)
+             const contentRect = this.#contentRange.getBoundingClientRect()
+             const rootRect = documentElement.getBoundingClientRect()
+@@ -1846,13 +1884,20 @@
+             // section doesn't fill all available columns.
+             const pageCount = Math.ceil(contentSize / columnSize)
+             this.#contentPages = pageCount
++            this.#blankPages = this.#breakTargets.length ? [...new Set([...this.document
++                .querySelectorAll(`[${SPREAD_SPACER}]`)].map(el => this.#pageOf(el, columnSize))
++                .filter(page => page != null && page >= 0 && page < pageCount))].sort((a, b) => a - b) : []
++            const ends = endColumn != null && count > 1
++            const toEnd = columns => ((endColumn - startColumn - columns) % count + count) % count
++            if (ends && !keepsSide) lead = toEnd(pageCount)
+             // A `center` section has its spreads to itself, and one shorter
+             // than a spread sits in the middle of it (readest#6676)
+             const center = count > 1 && pageSpread === 'center' && !continued
+             this.#lead = lead + (center && pageCount < count ? (count - pageCount) / 2 : 0)
+-            const columns = center
++            let columns = center
+                 ? Math.ceil((startColumn + lead + pageCount) / count) * count - startColumn
+                 : lead + pageCount
++            if (ends) columns += toEnd(columns)
+             const expandedSize = columns * columnSize
+             // Shift the content past the blank pages. The document's own rects
+             // include the shift, so selections and anchors map as before.
+@@ -2726,11 +2771,15 @@
+             startColumn: Math.round(this.#getViewOffset(index) / (this.size / this.columnCount)),
+             pageSpread: unit?.chunk === 0 ? this.sections[index]?.pageSpread : undefined,
+             continued: this.#continuesSection(index),
++            endColumn: this.#endColumns.get(index),
++            textSide: this.#textSides.get(index),
+         }
+     }
+     // A view that changed its number of pages moves every later view's start
+     // and so the side of a spread each later page falls on: lay those out
+     // again, in order (#viewSpread)
++    #endColumns = new Map()
++    #textSides = new Map()
+     #viewColumns = new Map()
+     #relayingOut = false
+     #layOutViewsAfter(index) {
+@@ -2758,7 +2807,7 @@
+         for (let c = chunk + 1; c < count; c++) if (!split?.isEmpty(c)) return true
+         return false
+     }
+-    #createView(index) {
++    #createView(index, keepPage = false) {
+         // Destroy existing view for this index if any
+         const existing = this.#views.get(index)
+         if (existing) {
+@@ -2766,14 +2815,39 @@
+             this.#container.removeChild(existing.element)
+             this.#views.delete(index)
+         }
++        if (!keepPage) {
++            for (const i of this.#endColumns.keys()) if (index < i) this.#endColumns.delete(i)
++            for (const i of this.#textSides.keys()) if (index <= i) this.#textSides.delete(i)
++        }
+         let offsetBeforeExpand = null
++        let spreadPlace = null
+         const view = new View({
+             container: this,
+             spread: () => this.#viewSpread(index),
              beforeExpand: () => {
                  offsetBeforeExpand = index < this.#primaryIndex && this.#foldsStripChange()
                      ? this.containerPosition : null
-+            },
++                spreadPlace = keepPage && !this.scrolled && index < this.#primaryIndex
++                    && !this.#relayingOut ? this.#spreadPlace() : null
+             },
 +            // Capture only a still-current navigation anchor before the font reflows.
 +            onFonts: () => {
 +                const anchor = this.#anchor
@@ -1291,6 +1468,327 @@ diff --git a/paginator.js b/paginator.js
 +                    this.#relocatedAt = null
 +                    await this.#scrollToAnchor(anchor)
 +                }
-             },
++            },
              onExpand: () => {
                  this.#layOutViewsAfter(index)
+                 this.#padLastPage()
+@@ -2781,6 +2855,7 @@
+                 // last relocate measured may no longer be on the page.
+                 if (index <= this.#primaryIndex) this.#relocatedAt = null
+                 this.#keepReadingPositionOnStripChange(index, offsetBeforeExpand)
++                if (spreadPlace) this.#restoreSpreadPlace(spreadPlace)
+                 // An expand for another reason, a late image, can come before
+                 // the iframe takes its new width: wait for the one at that width.
+                 if (index === this.#primaryIndex && this.#anchorOnFrameResize
+@@ -2867,6 +2942,8 @@
+         this.#views.delete(index)
+         this.#viewSizes.delete(index)
+         this.#viewColumns.delete(index)
++        this.#endColumns.delete(index)
++        this.#textSides.delete(index)
+         this.#layOutViewsAfter(index)
+         if (shift) this.containerPosition = position + shift
+         this.#padLastPage()
+@@ -3479,17 +3556,29 @@
+             page = Math.floor(Math.max(min, Math.min(max, center + snapOffset)) / size)
+         }
+         const dir = page < 0 ? -1 : page >= pages ? 1 : null
+-        const doGoTo = () => {
+-            if (!dir) return
++        const doGoTo = (turn = dir) => {
++            if (!turn) return
+             const sorted = this.#sortedViews
+-            const edgeIndex = dir < 0
++            const edgeIndex = turn < 0
+                 ? sorted[0]?.[0] ?? this.#primaryIndex
+                 : sorted[sorted.length - 1]?.[0] ?? this.#primaryIndex
+-            return this.#adjacentUnit(dir, edgeIndex).then(index => this.#goTo({
++            return this.#adjacentUnit(turn, edgeIndex).then(index => this.#goTo({
+                 index,
+-                anchor: dir < 0 ? () => 1 : () => 0,
++                anchor: turn < 0 ? () => 1 : () => 0,
+             }))
+         }
++        if (this.columnCount > 1 && !this.scrolled && (dir === -1 || this.#hasPageToLoad(page))) {
++            if (this.#vertical) this.#settleDrag(true)
++            const count = this.#goToCount
++            return this.#loadSpreadBefore().then(async () => {
++                if (count !== this.#goToCount || this.#touchState?.active) return
++                const target = this.#currentPage - 1
++                await this.#waitForPreviousSpread(target)
++                if (count !== this.#goToCount || this.#touchState?.active) return
++                return target >= 0 && !this.#hasPageToLoad(target)
++                    ? this.#scrollToPage(target, 'snap') : doGoTo(-1)
++            })
++        }
+         // Out of range — skip animation, go straight to adjacent section
+         if (dir) {
+             if (this.#vertical) {
+@@ -4630,10 +4719,7 @@
+         const rects = uncollapse(anchor)?.getClientRects?.()
+         // if anchor is an element or a range
+         if (rects) {
+-            // when the start of the range is immediately after a hyphen in the
+-            // previous column, there is an extra zero width rect in that column
+-            const rect = Array.from(rects)
+-                .find(r => r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0) || rects[0]
++            const rect = pageRect(rects)
+             // An anchor can have no client rects at all: a range over content
+             // that is entirely absolutely positioned (e.g. a Duokan fullscreen
+             // cover pins its only image) has no in-flow boxes. Bailing without
+@@ -4662,15 +4748,14 @@
+         const primaryView = this.#primaryView
+         if (!primaryView) return
+         const pagesBeforePrimary = this.#getPagesBeforeView(this.#primaryIndex)
+-        const textPages = primaryView.contentPages
++        const textPages = primaryView.textPages
+         // Same as the rect-less bail above: a section that measured zero
+         // content pages must still settle so #scrollBounds gets seeded.
+         if (!textPages) return this.#scrollToPage(pagesBeforePrimary, reason)
+         // textPages is in column units; convert to spread page for scrolling
+-        // past the blank pages a spine spread property puts before the text
+-        const newColumn = Math.round(anchor * (textPages - 1)) + primaryView.leadPages
+-        const newSpreadPage = Math.floor(newColumn / this.columnCount)
+-        await this.#scrollToPage(pagesBeforePrimary + newSpreadPage, reason, smooth)
++        const column = this.#textColumn(this.#primaryIndex)
++            + primaryView.pageOfText(Math.round(anchor * (textPages - 1)))
++        await this.#scrollToPage(Math.floor(column / this.columnCount), reason, smooth)
+         this.#focusDestination(focus)
+     }
+     // Focus the destination of a navigation the user asked for, so keyboard
+@@ -4715,6 +4800,11 @@
+     #getPagesBeforeView(index) {
+         return Math.floor(this.#getViewOffset(index) / this.size + 0.01)
+     }
++    #textColumn(index) {
++        const view = this.#views.get(index)
++        return Math.round(this.#getViewOffset(index) / (this.size / this.columnCount))
++            + (view?.leadPages ?? 0)
++    }
+     #getVisibleRange() {
+         const targetView = this.#primaryView
+         if (!targetView?.document) return
+@@ -4922,10 +5012,10 @@
+     // Where the page on screen starts in a view's text, and how much of it
+     // the page holds
+     #pageFraction(index, view) {
+-        // page is in spread units, contentPages is in column units
++        // Page is in spread units; text pages exclude forced blank columns.
+         const localPage = this.#renderedPage - this.#getPagesBeforeView(index)
+-        const localColumn = localPage * this.columnCount - view.leadPages
+-        const textPages = view.contentPages
++        const localColumn = view.textPageOf(this.#renderedPage * this.columnCount - this.#textColumn(index))
++        const textPages = view.textPages
+         return {
+             localPage,
+             fraction: textPages > 0 ? Math.max(0, Math.min(1, localColumn / textPages)) : 0,
+@@ -4965,6 +5055,65 @@
+             atEnd: this.atEnd,
+         }
+     }
++    // Reopen the saved CFI on its original spread.
++    #startSpreadAtTarget(index, anchor) {
++        const count = this.columnCount
++        const view = this.#views.get(index)
++        if (this.scrolled || count < 2 || !view || this.#views.size > 1
++            || this.noPreload || this.noContinuousScroll
++            || this.#viewSpread(index).pageSpread) return
++        const prev = this.#adjacentIndex(-1, index)
++        if (prev == null || this.#viewSpread(prev).pageSpread === 'center') return
++        const rects = uncollapse(anchor)?.getClientRects?.()
++        const rect = rects && pageRect(rects)
++        if (!rect) return
++        const side = Math.floor(this.#getRectMapper(view)(rect).left
++            / (this.size / count) + 0.01) % count
++        if (!side) return
++        this.#textSides.set(index, (count - side) % count)
++        view.expand()
++    }
++    #spreadPlace() {
++        if (!this.#primaryView || !this.size || this.scrolled) return null
++        return {
++            index: this.#primaryIndex, count: this.#goToCount,
++            column: this.#renderedPage * this.columnCount - this.#textColumn(this.#primaryIndex),
++            anchored: this.#anchoredAt === this.containerPosition,
++        }
++    }
++    #restoreSpreadPlace(place) {
++        if (place.count !== this.#goToCount || !this.#views.has(place.index) || !this.size) return
++        const page = Math.max(0, Math.floor((this.#textColumn(place.index) + place.column) / this.columnCount))
++        const offset = this.size * page * (this.#rtl && !this.#vertical ? -1 : 1)
++        this.containerPosition = offset
++        this.#scrollBounds = [offset, this.atStart ? 0 : this.size, this.atEnd ? 0 : this.size]
++        if (place.anchored) this.#anchoredAt = this.containerPosition
++    }
++    #prevSpreadSection() {
++        if (this.scrolled || this.noPreload || this.noContinuousScroll || this.columnCount < 2) return
++        const first = this.#sortedViews[0]?.[0]
++        const prev = first == null ? null : this.#adjacentIndex(-1, first)
++        if (prev != null && this.#isSameDirection(prev)) return prev
++    }
++    #hasPageToLoad(page) {
++        return page === 0 && !!this.#sortedViews[0]?.[1].leadPages && this.#prevSpreadSection() != null
++    }
++    async #loadSpreadBefore() {
++        const count = this.#goToCount
++        if (this.#fillPromise) await this.#fillPromise.catch(() => {})
++        for (let tried, index; count === this.#goToCount
++            && (this.#currentPage < 1 || this.#hasPageToLoad(this.#currentPage - 1))
++            && (index = this.#prevSpreadSection()) != null && index !== tried;) {
++            tried = index
++            await this.#loadAdjacentSection(index, { keepPage: true, count })
++            if (!this.#views.has(index)) break
++        }
++    }
++    async #waitForPreviousSpread(page) {
++        if (page < 0) return
++        const view = this.#views.get(this.#viewAt(page * this.size))
++        if (view && !view.rendered) await view.loading
++    }
+     // `count` is the jump's #goToCount: a jump made since goes where it was asked to
+     async #display(promise, count) {
+         this.#stabilizing = true
+@@ -5014,27 +5163,18 @@
+                 },
+             }))
+         }
+-        // Pre-load previous section when needed:
+-        // - Short primary alignment (section shorter than one spread)
+-        // - Scrolled mode with anchor in top half — so the user can
+-        //   scroll backward into the previous section immediately
+         const primaryView = this.#primaryView
+-        if (!this.noPreload && !this.noContinuousScroll && primaryView) {
+-            const needsPrev = (primaryView.contentPages > 0 && primaryView.contentPages < this.columnCount)
+-            if (needsPrev || this.scrolled) {
+-                const sorted = this.#sortedViews
+-                const firstIndex = sorted[0]?.[0]
+-                if (firstIndex != null) {
+-                    const prevIdx = this.#adjacentIndex(-1, firstIndex)
+-                    if (prevIdx != null && this.#isSameDirection(prevIdx)) {
+-                        await this.#loadAdjacentSection(prevIdx)
+-                    }
+-                }
+-            }
+-        }
+-        if (count !== this.#goToCount) return
++        if (count !== this.#goToCount || !primaryView) return
+         const resolvedAnchor = (typeof anchor === 'function'
+             ? anchor(primaryView.document) : anchor) ?? 0
++        if (src) this.#startSpreadAtTarget(index, resolvedAnchor)
++        // Paginated opens reveal the target before adding a preceding chapter.
++        if (this.scrolled && !this.noPreload && !this.noContinuousScroll) {
++            const first = this.#sortedViews[0]?.[0]
++            const prev = first == null ? null : this.#adjacentIndex(-1, first)
++            if (prev != null && this.#isSameDirection(prev)) await this.#loadAdjacentSection(prev)
++        }
++        if (count !== this.#goToCount) return
+         await this.#scrollToAnchor(resolvedAnchor, select ? 'selection' : 'navigation', false, focus)
+         if (hasFocus && this.#bookMayTakeFocus()) this.focusView()
+         // Reveal content now that primary section is positioned
+@@ -5052,7 +5192,7 @@
+         this.#fillPromise.then(() => { this.#stabilizing = false })
+     }
+     // Load an adjacent section without changing primary index
+-    async #loadAdjacentSection(index) {
++    async #loadAdjacentSection(index, { keepPage = false, count = this.#goToCount } = {}) {
+         if (this.#views.has(index) || !this.#canGoToIndex(index)) return
+         const unit = this.#units[index]
+         if (unit?.count > 1) await this.#splitSection(unit.spine)
+@@ -5067,6 +5207,10 @@
+             // between them (readest/readest#7883).
+             const sorted = this.#sortedViews
+             const firstIndex = sorted[0]?.[0]
++            if (keepPage && (count !== this.#goToCount || index !== this.#prevSpreadSection())) {
++                section.unload?.()
++                return
++            }
+             if (firstIndex != null && index !== this.#adjacentIndex(-1, firstIndex)
+                 && index !== this.#adjacentIndex(1, sorted.at(-1)[0])) {
+                 section.unload?.()
+@@ -5080,7 +5224,11 @@
+             // before the insertion so it can be restored once the view renders.
+             const isPrepend = this.scrolled && firstIndex != null && index < firstIndex
+             startBefore = isPrepend ? this.#renderedStart : 0
+-            const view = this.#createView(index)
++            const place = keepPage ? this.#spreadPlace() : null
++            if (keepPage && !this.#viewSpread(firstIndex).pageSpread)
++                this.#endColumns.set(index, this.#views.get(firstIndex).leadPages)
++            const view = this.#createView(index, keepPage)
++            if (place) this.#restoreSpreadPlace(place)
+             const compensatePrepend = () => {
+                 if (!isPrepend) return
+                 const addedSize = view.element.getBoundingClientRect()[this.sideProp]
+@@ -5197,22 +5345,6 @@
+             const minPages = 5
+             const maxSections = 8
+ 
+-            // If the primary section is shorter than one spread and
+-            // there's no section already loaded before it, load the
+-            // previous section to fill the leading columns
+-            const primaryView = this.#primaryView
+-            if (primaryView && primaryView.contentPages > 0
+-                && primaryView.contentPages < this.columnCount) {
+-                const sorted = this.#sortedViews
+-                const firstIndex = sorted[0]?.[0]
+-                if (firstIndex != null && firstIndex >= this.#primaryIndex) {
+-                    const prevIdx = this.#adjacentIndex(-1, firstIndex)
+-                    if (prevIdx != null && this.#isSameDirection(prevIdx)) {
+-                        await this.#loadAdjacentSection(prevIdx)
+-                    }
+-                }
+-            }
+-
+             // Load forward sections until we have enough pages ahead
+             let iterations = 0
+             while (this.#views.size < maxSections && iterations < maxSections) {
+@@ -5314,27 +5446,14 @@
+             const primaryView = this.#primaryView
+             const resolvedAnchor = (typeof anchor === 'function'
+                 ? anchor(primaryView.document) : anchor) ?? 0
+-            // Pre-load the previous section so the user can move backward right
+-            // away: a short paginated primary needs it to fill the leading
+-            // columns; scrolled mode needs it so scrolling up reveals the
+-            // previous section instead of dead-ending at the top (the debounced
+-            // backward-preload can't cover this — it bails while navigation is
+-            // stabilizing). Paginated must load it before revealing; scrolled
+-            // mode loads it after the scroll so the transition stays instant,
+-            // with #loadAdjacentSection compensation keeping the viewport
+-            // anchored as the section is inserted above.
+-            const needsPrev = primaryView && primaryView.contentPages > 0
+-                && primaryView.contentPages < this.columnCount
+             const loadPrev = async () => {
+                 if (this.noPreload || this.noContinuousScroll) return
+-                if (!(needsPrev || this.scrolled)) return
+                 const firstIndex = this.#sortedViews[0]?.[0]
+                 if (firstIndex == null) return
+                 const prevIdx = this.#adjacentIndex(-1, firstIndex)
+                 if (prevIdx != null && this.#isSameDirection(prevIdx))
+                     await this.#loadAdjacentSection(prevIdx)
+             }
+-            if (!this.scrolled) await loadPrev()
+             if (count !== this.#goToCount) return
+             await this.#scrollToAnchor(resolvedAnchor, select ? 'selection' : 'navigation', false, focus)
+             if (this.scrolled) await loadPrev()
+@@ -5407,6 +5526,7 @@
+         // straight to the previous section
+         if (page < 0) return this.#adjacentIndex(-1,
+             this.#sortedViews[0]?.[0] ?? this.#primaryIndex) == null ? undefined : true
++        if (this.#hasPageToLoad(page)) return true
+         return this.#scrollToPage(page, 'page', true)
+     }
+     #scrollNext(distance) {
+@@ -5469,7 +5589,13 @@
+         if (this.#locked) return
+         this.#locked = true
+         const prev = dir === -1
+-        const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
++        if (prev && !this.scrolled) await this.#waitForPreviousSpread(this.#currentPage - 1)
++        let shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
++        if (shouldGo && prev && !this.scrolled && this.columnCount > 1) {
++            await this.#loadSpreadBefore()
++            await this.#waitForPreviousSpread(this.#currentPage - 1)
++            shouldGo = await this.#scrollPrev(distance)
++        }
+         if (shouldGo) {
+             // Wait for any in-progress background pre-loading to complete —
+             // it may already be loading the section we need, so awaiting
