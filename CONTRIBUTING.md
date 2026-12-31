@@ -19,16 +19,16 @@ node scripts/test-openread.mjs
 
 向 [OpenRead 的 main 分支](https://github.com/inkzer0/OpenRead/pulls)提交 PR。说明遇到的问题、复现步骤、修改范围和测试结果。界面变化可附脱敏截图。
 
-当前外部贡献者的 [PR 检查](.github/scripts/pr-gate.mjs)要求关联 Issue。仓库未启用 Issues 时，此检查可能阻止后续 CI 运行，需要维护者处理。请勿为满足检查而在 Readest 仓库创建 OpenRead 专属问题。
+GitHub Actions 默认运行轻量 Worker 检查和 Web 相关的 CodeQL 安全扫描。完整 Web 回归仅在手动启动时运行，实际构建和部署由 Cloudflare 负责。
 
 ## Contributing with a coding agent
 
-现有检查还会核对外部贡献者最后一个非合并提交中的代理和模型署名。使用编码代理时，请在提交信息末尾按实际使用情况填写。
+使用编码代理时，可在提交信息末尾按实际使用情况填写署名。
 
 ```text
 Co-Authored-By: <agent> (<model>) <email>
 ```
 
-未使用编码代理时，请向维护者说明情况，不要填写虚假署名。
+未使用编码代理时无需填写署名。
 
 本指南改编自 [Readest 贡献指南](https://github.com/readest/readest/blob/main/CONTRIBUTING.md)，原指南参考了 [Cloudflare Wrangler 的贡献指南](https://github.com/cloudflare/wrangler2/blob/main/CONTRIBUTING.md)。

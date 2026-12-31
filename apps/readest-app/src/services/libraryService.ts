@@ -52,6 +52,7 @@ export async function saveLibraryBooks(
 
   if (options?.replace) {
     await safeSaveJSON(fs, getLibraryFilename(), 'Books', incoming);
+    options.onSaved?.(incoming);
     return;
   }
 
@@ -121,5 +122,7 @@ export async function saveLibraryBooks(
     }
     merged.set(book.hash, row);
   }
-  await safeSaveJSON(fs, getLibraryFilename(), 'Books', Array.from(merged.values()));
+  const saved = Array.from(merged.values());
+  await safeSaveJSON(fs, getLibraryFilename(), 'Books', saved);
+  options?.onSaved?.(saved);
 }

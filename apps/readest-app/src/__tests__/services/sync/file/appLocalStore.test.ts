@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import type { Book } from '@/types/book';
-import type { AppService } from '@/types/system';
+import type { AppService, FileSystem } from '@/types/system';
+import { saveLibraryBooks } from '@/services/libraryService';
 import type { SystemSettings } from '@/types/settings';
 import type { EnvConfigType } from '@/services/environment';
 import { useLibraryStore } from '@/store/libraryStore';
@@ -52,6 +53,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 const makeStore = () =>
@@ -158,6 +160,44 @@ describe('createAppLocalStore — library hydration (data-loss guard)', () => {
         .visibleLibrary.map((book) => book.hash)
         .sort(),
     ).toEqual(['a', 'b']);
+  });
+
+  test('does not show a stale remote revival rejected by a newer on-disk deletion', async () => {
+    vi.stubEnv('NEXT_PUBLIC_OPENREAD_WORKERS', '1');
+    const stale = makeBook('a', { deletedAt: 100, updatedAt: 100 });
+    const latest = makeBook('a', { deletedAt: 300, updatedAt: 300 });
+    const other = makeBook('b');
+    useLibraryStore.getState().setLibrary([stale, other]);
+    let value = JSON.stringify([latest, other]);
+    const fs = {
+      readFile: async () => value,
+      writeFile: async (_path: string, _base: string, content: string) => {
+        value = content;
+      },
+      exists: async () => true,
+    } as unknown as FileSystem;
+    vi.mocked(appService.saveLibraryBooks).mockImplementation((books, options) =>
+      saveLibraryBooks(fs, books, options),
+    );
+    await makeStore().addBookToLibrary(makeBook('a', { updatedAt: 200, deletedAt: null }));
+    expect(useLibraryStore.getState().getBookByHash('a')?.deletedAt).toBe(300);
+    expect(useLibraryStore.getState().visibleLibrary.map((b) => b.hash)).toEqual(['b']);
+    expect(JSON.parse(value)[0].deletedAt).toBe(300);
+  });
+
+  test('reconciles a saved shelf without overwriting a later in-memory edit', async () => {
+    vi.stubEnv('NEXT_PUBLIC_OPENREAD_WORKERS', '1');
+    const prior = makeBook('a');
+    const other = makeBook('b');
+    useLibraryStore.getState().setLibrary([prior, other]);
+    vi.mocked(appService.saveLibraryBooks).mockImplementation(async (books, options) => {
+      const updated = { ...other, title: 'Newer local edit', updatedAt: 400 };
+      useLibraryStore.getState().setLibrary([books[0]!, updated]);
+      options?.onSaved?.([makeBook('a', { deletedAt: 300, updatedAt: 300 }), other]);
+    });
+    await useLibraryStore.getState().updateBook(envConfig, makeBook('a', { updatedAt: 200 }));
+    expect(useLibraryStore.getState().getBookByHash('a')?.deletedAt).toBe(300);
+    expect(useLibraryStore.getState().getBookByHash('b')?.title).toBe('Newer local edit');
   });
 
   test('deleteBookLocally removes the managed copy and persists the tombstone (#4860)', async () => {

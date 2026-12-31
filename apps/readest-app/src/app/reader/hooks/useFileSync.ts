@@ -375,6 +375,9 @@ export const useFileSync = (bookKey: string) => {
         !pulledEngines.current.has(engine) &&
         wantProgress
       ) {
+        // The engine may have changed or a pull may have failed before
+        // applying the remote config. Retry the pull, not just the blocked push.
+        retryInitialPull.current = true;
         failed = true;
         continue;
       }
@@ -532,11 +535,18 @@ export const useFileSync = (bookKey: string) => {
       }
     }
 
-    if (pulled.length)
-      await updateLastSyncedAt(
-        pulled.map(({ kind }) => kind),
-        Date.now(),
-      );
+    if (pulled.length) {
+      try {
+        await updateLastSyncedAt(
+          pulled.map(({ kind }) => kind),
+          Date.now(),
+        );
+      } catch (error) {
+        // Saving the informational sync timestamp must not discard a
+        // successful remote read before its progress and notes are merged.
+        console.warn('Failed to persist file sync timestamp:', error);
+      }
+    }
     const config = getConfig(bookKey);
     if (!config) return false;
 

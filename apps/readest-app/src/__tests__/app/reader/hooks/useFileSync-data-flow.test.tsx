@@ -137,6 +137,18 @@ describe('useFileSync data flow', () => {
     );
   });
 
+  test('applies a successful pull even if the sync timestamp could not be saved', async () => {
+    h.store.saveSettings.mockRejectedValueOnce(new Error('storage unavailable'));
+    h.data.setConfig.mockClear();
+    h.readBookConfig.mockResolvedValue(remoteConfig('epubcfi(/6/8)'));
+    renderHook(() => useFileSync('k'));
+    await waitFor(() => expect(h.data.setConfig).toHaveBeenCalled());
+    expect(readFlowState().entries.find((e) => e.direction === 'pull')).toMatchObject({
+      connector: 'webdav',
+      count: 1,
+    });
+  });
+
   test('records a failed pull', async () => {
     h.readBookConfig.mockRejectedValue(new Error('403 Forbidden'));
     renderHook(() => useFileSync('k'));

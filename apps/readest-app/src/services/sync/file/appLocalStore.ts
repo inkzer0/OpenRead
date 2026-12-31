@@ -2,7 +2,7 @@ import { Book } from '@/types/book';
 import { AppService, BaseDir } from '@/types/system';
 import { SystemSettings } from '@/types/settings';
 import { EnvConfigType } from '@/services/environment';
-import { useLibraryStore } from '@/store/libraryStore';
+import { reconcileSavedLibrary, useLibraryStore } from '@/store/libraryStore';
 import { getCoverFilename, getLocalBookFilename } from '@/utils/book';
 import { LocalStore } from './localStore';
 
@@ -172,18 +172,30 @@ export const createAppLocalStore = ({
         existingIndex >= 0
           ? [...library.slice(0, existingIndex), book, ...library.slice(existingIndex + 1)]
           : [...library, book];
+      let saved: Book[] | undefined;
       try {
-        if (existingIndex >= 0)
+        if (process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1') {
+          await appService.saveLibraryBooks(newLibrary, {
+            ...(existingIndex >= 0 ? { reviveHash: book.hash } : {}),
+            onSaved: (rows) => (saved = rows),
+          });
+        } else if (existingIndex >= 0) {
           await appService.saveLibraryBooks(newLibrary, { reviveHash: book.hash });
-        else await appService.saveLibraryBooks(newLibrary);
+        } else {
+          await appService.saveLibraryBooks(newLibrary);
+        }
       } catch (error) {
         if (process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] !== '1') throw error;
         // This is a cache of an already committed cloud row.
         console.warn('OpenRead shelf cache could not be saved', error);
       }
-      // Update the store last so subscribers re-render against a library that's
-      // already persisted on disk.
-      useLibraryStore.getState().setLibrary(newLibrary);
+      // When the disk rejected a stale revival, never display the submitted
+      // live row as though the newer tombstone had been replaced.
+      if (saved) {
+        reconcileSavedLibrary(library, newLibrary, saved);
+      } else {
+        useLibraryStore.getState().setLibrary(newLibrary);
+      }
     });
   },
 
