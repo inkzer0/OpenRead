@@ -39,7 +39,7 @@ export const debounce = <T extends (...args: Parameters<T>) => void | Promise<vo
         timeout = null;
         lastArgs = null;
         firstCallAt = null;
-        if (args) func(...args);
+        if (args) func(...(args as Parameters<T>));
       }, wait);
     } else {
       timeout = setTimeout(() => {
@@ -59,7 +59,7 @@ export const debounce = <T extends (...args: Parameters<T>) => void | Promise<vo
       firstCallAt = null;
       const args = lastArgs;
       lastArgs = null;
-      if (args) func(...args);
+      if (args) func(...(args as Parameters<T>));
     }
   };
 
