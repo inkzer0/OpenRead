@@ -1,5 +1,18 @@
 import { FileSystem, BaseDir } from '@/types/system';
 
+/** A browser-cache quota error can be wrapped by the JSON persistence layer.
+ * Name-based recognition also supports DOMExceptions from another realm. */
+export const isLocalStorageQuotaError = (error: unknown): boolean => {
+  const seen = new Set<unknown>();
+  while (error && typeof error === 'object' && !seen.has(error)) {
+    seen.add(error);
+    if ('name' in error && error.name === 'QuotaExceededError') return true;
+    error = 'cause' in error ? error.cause : undefined;
+  }
+  return false;
+};
+
+
 async function loadJSONFile(
   fs: FileSystem,
   path: string,

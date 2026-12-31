@@ -679,8 +679,14 @@ test('conditional R2: a newly discovered remote book retries its config after te
   }).toEqual({ failures: 1, bookCount: 1, pulled: ['peer'] });
 });
 
-test('conditional R2: a full browser cache cannot hide verified cloud books', async () => {
-  const h = auditProvider(makeLocalBook({ updatedAt: 200 }), auditRemote);
+test('conditional R2: a full browser cache cannot hide verified cloud books or their progress', async () => {
+  const h = auditProvider(
+    makeLocalBook({ updatedAt: 200, progress: [11, 17] }),
+    makeRemoteConfig({
+      config: { updatedAt: 300, progress: [13, 17], location: 'epubcfi(/6/6)', readingProgressUpdatedAt: 300 },
+      booknotes: [makeNote('peer', 200)],
+    }),
+  );
   h.provider.list = async () => [
     {
       name: 'Old Title.epub',
@@ -717,8 +723,10 @@ test('conditional R2: a full browser cache cannot hide verified cloud books', as
     uploadedAt: expect.any(Number),
     downloadedAt: null,
     openreadConfigPending: true,
+    progress: [13, 17],
   });
   expect(h.index().books).toHaveLength(1);
+  expect(h.index().books[0]?.progress).toEqual([11, 17]);
   expect(h.index().books[0]).not.toHaveProperty('openreadConfigPending');
   expect(h.config().booknotes.map((n: BookNote) => n.id)).toEqual(['peer']);
   // Model a browser restart with the device-local shelf cache persisted, but

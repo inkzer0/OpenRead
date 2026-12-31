@@ -1148,6 +1148,12 @@ export class FileSyncEngine {
               const emptyLocal: BookConfig = { updatedAt: 0, booknotes: [] };
               const pullResult = await this.pullBookConfig(rb, emptyLocal);
               if (pullResult.applied && pullResult.mergedConfig) {
+                // A cloud config is authoritative for this newly discovered
+                // row's reading position even when its browser cache is full.
+                // Do not publish this as a newer index clock on cache failure.
+                if (options.indexedBooksOnly && pullResult.mergedConfig.progress) {
+                  rb.progress = pullResult.mergedConfig.progress;
+                }
                 await this.store.saveBookConfig(rb, pullResult.mergedConfig);
                 if (pullResult.changed) result.configsDownloaded += 1;
               }

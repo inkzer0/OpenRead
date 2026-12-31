@@ -14,6 +14,7 @@ import { pickNewerUserStylesheets } from '@/utils/userStylesheets';
 import type { BookNote } from '@/types/book';
 import { recordFlow } from '@/services/sync/dataFlow/log';
 import { FileSyncEngine } from '@/services/sync/file/engine';
+import { isLocalStorageQuotaError } from '@/services/persistence';
 import { configChanged, mergeBookConfig } from '@/services/sync/file/merge';
 import type { RemoteBookConfig } from '@/services/sync/file/wire';
 import { FileSyncError } from '@/services/sync/file/provider';
@@ -207,7 +208,9 @@ export const useFileSync = (bookKey: string) => {
         id = uuidv4();
         const next = { ...latest, [key]: { ...latest[key], deviceId: id } };
         setSettings(next);
-        saveSettings(envConfig, next);
+        void saveSettings(envConfig, next).catch((error) => {
+          console.warn('Could not persist file sync device identifier:', error);
+        });
       }
       return id;
     },
@@ -402,7 +405,12 @@ export const useFileSync = (bookKey: string) => {
     }
     if (pushedKinds.length > 0) {
       if (!failed && writingRevision === editRevision.current) dirtyRef.current = false;
-      await updateLastSyncedAt(pushedKinds, Date.now());
+      try {
+        await updateLastSyncedAt(pushedKinds, Date.now());
+      } catch (error) {
+        if (!openReadOnly || !isLocalStorageQuotaError(error)) throw error;
+        console.warn('OpenRead sync timestamp cache is full', error);
+      }
     }
   }, [
     isReady,
@@ -416,6 +424,7 @@ export const useFileSync = (bookKey: string) => {
     ensureDeviceId,
     updateLastSyncedAt,
     handleSyncError,
+    openReadOnly,
   ]);
 
   /**
@@ -647,7 +656,16 @@ export const useFileSync = (bookKey: string) => {
       }
     }
     const latest = getConfig(bookKey);
-    if (latest) await saveConfig(envConfig, bookKey, latest, settings);
+    if (latest) {
+      try {
+        await saveConfig(envConfig, bookKey, latest, settings);
+      } catch (error) {
+        // The R2 config has already been read and merged into the live reader.
+        // A cache write failure must not interrupt the follow-up cloud push.
+        if (!openReadOnly || !isLocalStorageQuotaError(error)) throw error;
+        console.warn('OpenRead local reading config cache is full', error);
+      }
+    }
     return true;
   }, [
     isReady,

@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 
 import { Book } from '@/types/book';
 import { useEnv } from '@/context/EnvContext';
+import { isLocalStorageQuotaError } from '@/services/persistence';
 import { useSettingsStore } from '@/store/settingsStore';
 import { flushPendingLibrarySave, useBookDataStore } from '@/store/bookDataStore';
 import { useLibraryStore } from '@/store/libraryStore';
@@ -73,11 +74,10 @@ const NOTION_FLUSH_TIMEOUT_MS = 3000;
 const libraryArrived = () => !!document.querySelector('.bookshelf');
 
 const tolerateOpenReadCacheQuota = (error: unknown, uploaded: boolean) => {
-  const cause = error instanceof Error ? (error.cause ?? error) : error;
   if (
     process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] !== '1' ||
     !uploaded ||
-    (cause as DOMException | null)?.name !== 'QuotaExceededError'
+    !isLocalStorageQuotaError(error)
   ) {
     throw error;
   }
@@ -257,7 +257,9 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
       const lastOpenBooks = bookKeys.map((key) => key.split('-')[0]!);
       if (settings.lastOpenBooks?.toString() !== lastOpenBooks.toString()) {
         settings.lastOpenBooks = lastOpenBooks;
-        saveSettings(envConfig, settings);
+        void saveSettings(envConfig, settings).catch((error) => {
+          console.warn('Could not persist last open books:', error);
+        });
       }
     }
 
@@ -367,7 +369,9 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
       : leave();
 
   const saveSettingsAndGoToLibrary = () => {
-    saveSettings(envConfig, settings);
+    void saveSettings(envConfig, settings).catch((error) => {
+      console.warn('Could not persist settings while returning to the library:', error);
+    });
     navigateBackToLibrary();
   };
 

@@ -91,6 +91,7 @@ describe('useFileSync data flow', () => {
     h.readBookConfig.mockReset().mockResolvedValue(null);
     h.pushBookFile.mockReset().mockResolvedValue({ uploaded: false });
     h.pushBookCover.mockReset().mockResolvedValue(undefined);
+    h.data.saveConfig.mockReset().mockResolvedValue(undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
   });
 
@@ -158,6 +159,21 @@ describe('useFileSync data flow', () => {
         error: '403 Forbidden',
       }),
     );
+  });
+
+  test('a full browser cache does not interrupt a confirmed OpenRead pull or push', async () => {
+    vi.stubEnv('NEXT_PUBLIC_OPENREAD_WORKERS', '1');
+    h.readBookConfig.mockResolvedValue(remoteConfig('epubcfi(/6/8)'));
+    h.data.saveConfig.mockRejectedValue(
+      new Error('cache write failed', {
+        cause: new DOMException('browser is full', 'QuotaExceededError'),
+      }),
+    );
+    const { result } = renderHook(() => useFileSync('k'));
+    await waitFor(() => expect(h.data.saveConfig).toHaveBeenCalled());
+    expect(await result.current.pullNow()).toBe(true);
+    await result.current.pushNow();
+    expect(h.pushBookConfig).toHaveBeenCalled();
   });
 
   test('retries pending OpenRead reading progress after reconnect', async () => {
