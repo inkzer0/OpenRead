@@ -142,6 +142,7 @@ export const useFileSync = (bookKey: string) => {
   /** Last successful pull timestamp; gates window-focus and open-book pulls. */
   const lastPulledAtRef = useRef(0);
   const hasPulledOnce = useRef(false);
+  const pulledEngines = useRef(new WeakSet<FileSyncEngine>());
   /** Backends whose book binary this instance already pushed. */
   const fileSyncedRef = useRef(new Set<FileSyncBackendKind>());
   /** Backends whose cover this instance already pushed. */
@@ -353,9 +354,8 @@ export const useFileSync = (bookKey: string) => {
   const pushNow = useCallback(async () => {
     if (!isReady) return;
     if (useReaderStore.getState().getViewState(bookKey)?.previewMode) return;
-    const config = getConfig(bookKey);
     const book = getBookData(bookKey)?.book;
-    if (!config || !book) return;
+    if (!book) return;
 
     const writingRevision = editRevision.current;
     let failed = false;
@@ -366,6 +366,15 @@ export const useFileSync = (bookKey: string) => {
       const wantProgress = ps?.syncProgress ?? true;
       const wantNotes = ps?.syncNotes ?? true;
       if (!wantProgress && !wantNotes) continue;
+      const config = getConfig(bookKey);
+      if (!config) break;
+      if (
+        kind === 'openreadR2' && allowsPull(kind) && !pulledEngines.current.has(engine) &&
+        wantProgress && !config.readingProgressUpdatedAt
+      ) {
+        failed = true;
+        continue;
+      }
       try {
         await engine.pushBookConfig(book, config, ensureDeviceId(kind));
         if (kind === 'openreadR2') limitNotified.current = false;
@@ -396,6 +405,7 @@ export const useFileSync = (bookKey: string) => {
     getConfig,
     getBookData,
     allowsPush,
+    allowsPull,
     sliceFor,
     ensureDeviceId,
     updateLastSyncedAt,
@@ -496,6 +506,7 @@ export const useFileSync = (bookKey: string) => {
     };
     const pulled: {
       kind: FileSyncBackendKind;
+      engine: FileSyncEngine;
       wantProgress: boolean;
       wantNotes: boolean;
       remote: RemoteBookConfig | null;
@@ -510,7 +521,7 @@ export const useFileSync = (bookKey: string) => {
         const remote = await engine.readBookConfig(book);
         lastPulledAtRef.current = Date.now();
         authNotifiedRef.current.delete(kind);
-        pulled.push({ kind, wantProgress, wantNotes, remote });
+        pulled.push({ kind, engine, wantProgress, wantNotes, remote });
       } catch (error) {
         reportPullError(kind, wantProgress, error);
       }
@@ -527,7 +538,7 @@ export const useFileSync = (bookKey: string) => {
     let working = config;
     let applied = false;
     let mergedNotes: BookNote[] | undefined;
-    for (const { kind, wantProgress, wantNotes, remote } of pulled) {
+    for (const { kind, engine, wantProgress, wantNotes, remote } of pulled) {
       const before = working;
       try {
         if (remote) {
@@ -544,6 +555,7 @@ export const useFileSync = (bookKey: string) => {
           working = merged;
           applied = true;
         }
+        pulledEngines.current.add(engine);
         recordFlow({
           ...flowOf(kind, wantProgress),
           direction: 'pull',

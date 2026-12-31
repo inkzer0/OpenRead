@@ -566,7 +566,7 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
     // Lightweight library update — O(1) lookup, no array copy, no refreshGroups
     const { getBookByHash, updateBookProgress } = useLibraryStore.getState();
     const existingBook = getBookByHash(id);
-    if (existingBook) {
+    if (existingBook && !existingBook.deletedAt && !viewState.previewMode) {
       let newReadingStatus = existingBook.readingStatus;
       if (existingBook.readingStatus === 'unread') {
         newReadingStatus = undefined;
@@ -581,12 +581,13 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
     // config — secondary views in a parallel layout shouldn't overwrite
     // it. Skip the bookDataStore write entirely when not primary to spare
     // its subscribers a re-render.
-    if (viewState.isPrimary) {
+    if (viewState.isPrimary && !viewState.previewMode) {
       useBookDataStore.setState((state) => {
         const existing = state.booksData[id];
         if (!existing) return state;
         const old = existing.config;
-        const progressClock = old?.readingProgressUpdatedAt ?? (old?.location ? old.updatedAt : 0) ?? 0;
+        const progressClock =
+          old?.readingProgressUpdatedAt ?? (old?.location ? old.updatedAt : 0) ?? 0;
         // The first relocation only restores the saved position; it is not a new read.
         const initialRelocate = !getBookProgress(key) || !viewState.inited;
         return {

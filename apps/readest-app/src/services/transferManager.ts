@@ -693,6 +693,7 @@ class TransferManager {
 
     if (transfer.type === 'upload') {
       await this.appService!.uploadBook(book, progressHandler);
+      if (abortController.signal.aborted) return;
       book.uploadedAt = Date.now();
       await this.saveTransferFields(original, book, [
         'deletedAt',

@@ -1363,7 +1363,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       pendingStabilizedHandler = null;
     };
 
-    let touched = false;
+    const pages = new Map<string, { cfi: string; page: number }>();
     let i = 0;
     const tick = async () => {
       if (cancelled) return;
@@ -1378,15 +1378,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       if (annotation) {
         try {
           const progress = await view.getCFIProgress(annotation.cfi);
-          // Backfill only the current note at the same anchor, preserving concurrent edits.
-          const booknotes = getConfig(bookKey)?.booknotes ?? [];
-          const at = booknotes.findIndex(
-            (note) => note.id === annotation.id && note.cfi === annotation.cfi && !note.deletedAt,
-          );
-          const note = booknotes[at];
-          if (!cancelled && progress && note && !note.page) {
-            booknotes[at] = { ...note, page: progress.location.current + 1 };
-            touched = true;
+          if (!cancelled && progress) {
+            pages.set(annotation.id, { cfi: annotation.cfi, page: progress.location.current + 1 });
           }
         } catch (err) {
           console.warn('Failed to back-fill annotation page', err);
@@ -1395,10 +1388,24 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       if (cancelled) return;
       if (i < pending.length) {
         scheduledHandle = setTimeout(tick, TICK_GAP_MS);
-      } else if (touched) {
-        const updatedConfig = updateBooknotes(bookKey, getConfig(bookKey)?.booknotes ?? []);
+      } else if (pages.size) {
+        // Read the current list only when all asynchronous work is complete.
+        // No mutation of Zustand snapshots, no resurrection of deleted notes.
+        const current = getConfig(bookKey)?.booknotes;
+        if (!current) return;
+        let changed = false;
+        const booknotes = current.map((note) => {
+          const result = pages.get(note.id);
+          if (!result || note.deletedAt || note.page || note.cfi !== result.cfi) return note;
+          changed = true;
+          return { ...note, page: result.page };
+        });
+        if (!changed) return;
+        const updatedConfig = updateBooknotes(bookKey, booknotes);
         if (updatedConfig) {
-          saveConfig(envConfig, bookKey, updatedConfig, settings);
+          void saveConfig(envConfig, bookKey, updatedConfig, settings).catch((error) =>
+            console.warn('Failed to save annotation page backfill:', error),
+          );
         }
       }
     };

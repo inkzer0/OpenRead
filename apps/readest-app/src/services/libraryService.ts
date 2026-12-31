@@ -45,7 +45,7 @@ function mergeRows(row: Book, other: Book): Book {
     merged.coverDownloadedAt = other.coverDownloadedAt;
   }
   if (other.updatedAt > row.updatedAt) {
-    merged.uploadedAt = other.uploadedAt;
+    merged.uploadedAt = other.uploadedAt === undefined ? row.uploadedAt : other.uploadedAt;
   }
   return merged;
 }
@@ -86,6 +86,7 @@ export async function saveLibraryBooks(
       }
       if (book.updatedAt < onDisk.deletedAt) continue;
     }
+    if (onDisk?.deletedAt && book.deletedAt && onDisk.deletedAt > book.deletedAt) continue;
     if (!onDisk || onDisk.deletedAt || book.deletedAt || options?.overwrite) {
       merged.set(book.hash, book);
     } else if (options?.reading && !options.reading.hashes.has(book.hash)) {

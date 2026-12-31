@@ -1,4 +1,7 @@
-import { FileSystem, BaseDir, AppPlatform, ResolvedPath, FileItem } from '@/types/system';
+import {
+  FileSystem, BaseDir, AppPlatform, ResolvedPath, FileItem, SaveLibraryBooksOptions,
+} from '@/types/system';
+import type { Book } from '@/types/book';
 import { DatabaseOpts, DatabaseService } from '@/types/database';
 import { SchemaType } from '@/services/database/migrate';
 import { getOSPlatform, isValidURL } from '@/utils/misc';
@@ -82,7 +85,8 @@ async function updateStoredFiles(write: (store: IDBObjectStore) => void) {
   return new Promise<void>((resolve, reject) => {
     const transaction = db.transaction('files', 'readwrite');
     transaction.oncomplete = () => resolve();
-    transaction.onabort = () => reject(transaction.error ?? new DOMException('Transaction aborted', 'AbortError'));
+    transaction.onabort = () =>
+      reject(transaction.error ?? new DOMException('Transaction aborted', 'AbortError'));
     write(transaction.objectStore('files'));
   });
 }
@@ -143,13 +147,16 @@ const indexedDBFileSystem: FileSystem = {
       const store = transaction.objectStore('files');
       const getRequest = store.get(srcFp);
 
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () =>
+        reject(transaction.error ?? new DOMException('Transaction aborted', 'AbortError'));
       getRequest.onsuccess = () => {
         const data = getRequest.result;
         if (data) {
           store.put({ path: dstFp, content: data.content });
-          resolve();
         } else {
           reject(new Error(`File not found: ${srcFp}`));
+          transaction.abort();
         }
       };
 
@@ -552,6 +559,19 @@ export class WebAppService extends BaseAppService {
     } catch (error) {
       console.error('Failed to run migrations:', error);
     }
+  }
+
+  // Serialize the whole read/merge/write, not individual file writes.
+  override async saveLibraryBooks(books: Book[], options?: SaveLibraryBooksOptions) {
+    if (!navigator.locks) return super.saveLibraryBooks(books, options);
+    return navigator.locks.request('openread:library-json', () =>
+      super.saveLibraryBooks(books, options),
+    );
+  }
+
+  override async loadLibraryBooks() {
+    if (!navigator.locks) return super.loadLibraryBooks();
+    return navigator.locks.request('openread:library-json', () => super.loadLibraryBooks());
   }
 
   override resolvePath(fp: string, base: BaseDir): ResolvedPath {
