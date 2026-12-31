@@ -31,9 +31,10 @@ export const debounce = <T extends (...args: Parameters<T>) => void | Promise<vo
     if (options.emitLast) {
       const now = Date.now();
       firstCallAt ??= now;
-      const wait = options.maxWait === undefined
-        ? delay
-        : Math.max(0, Math.min(delay, options.maxWait - (now - firstCallAt)));
+      const wait =
+        options.maxWait === undefined
+          ? delay
+          : Math.max(0, Math.min(delay, options.maxWait - (now - firstCallAt)));
       timeout = setTimeout(() => {
         const args = lastArgs;
         timeout = null;

@@ -419,7 +419,18 @@ export class RemoteFile extends File implements ClosableFile {
     if (!response.ok) {
       throw new Error(`Failed to fetch range: ${response.status}`);
     }
-    return response.arrayBuffer();
+    const buffer = await response.arrayBuffer();
+    if (!this.#queryRange) {
+      if (response.status === 206) {
+        const range = response.headers.get('content-range');
+        const expected = 'bytes ' + start + '-' + (start + buffer.byteLength - 1) + '/' + this.size;
+        if (range !== expected || buffer.byteLength > end - start + 1)
+          throw new Error('Invalid Content-Range');
+      } else if (response.status === 200 && (start !== 0 || buffer.byteLength !== this.size)) {
+        throw new Error('Range request ignored');
+      }
+    }
+    return buffer;
   }
 
   // inclusive reading of the end: [start, end]
@@ -551,9 +562,10 @@ export class RemoteFile extends File implements ClosableFile {
 
         const end = Math.min(offset + MAX_RANGE_LEN, this.size) - 1;
         // Avoid prefetch and slicing for a large file's sequential stream.
-        const buffer = offset === 0 && this.size <= MAX_RANGE_LEN
-          ? await this.fetchRange(0, end)
-          : await this.fetchRangePart(offset, end);
+        const buffer =
+          offset === 0 && this.size <= MAX_RANGE_LEN
+            ? await this.fetchRange(0, end)
+            : await this.fetchRangePart(offset, end);
         if (!buffer.byteLength) throw new Error('Unexpected end of file');
         const wholeBook = offset === 0 && buffer.byteLength === this.size;
         if (!wholeBook && buffer.byteLength > end - offset + 1) {

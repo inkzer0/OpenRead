@@ -735,7 +735,9 @@ class TransferManager {
     // Never recreate an absent row or undo a deletion that happened during transfer.
     if (!current || current.deletedAt !== before.deletedAt) return;
     const changes = Object.fromEntries(
-      fields.filter((field) => current[field] === before[field]).map((field) => [field, after[field]]),
+      fields
+        .filter((field) => current[field] === before[field])
+        .map((field) => [field, after[field]]),
     );
     await this.updateBook!({
       ...current,

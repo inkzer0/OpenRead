@@ -93,9 +93,10 @@ export async function saveLibraryBooks(
         options.reading.onDeleted(onDisk);
         continue;
       }
-      if (book.updatedAt < onDisk.deletedAt) continue;
+      if (options?.reading || book.updatedAt <= onDisk.deletedAt) continue;
     }
-    if (onDisk?.deletedAt && book.deletedAt && onDisk.deletedAt > book.deletedAt) continue;
+    if (onDisk && book.deletedAt && (onDisk.deletedAt ?? onDisk.updatedAt) > book.deletedAt)
+      continue;
     if (!onDisk || onDisk.deletedAt || book.deletedAt) {
       merged.set(book.hash, book);
     } else if (options?.reading && !options.reading.hashes.has(book.hash)) {

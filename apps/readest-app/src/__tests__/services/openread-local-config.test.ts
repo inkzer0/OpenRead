@@ -14,8 +14,15 @@ const book = {
 } satisfies Book;
 
 const note = (id: string, updatedAt: number, deletedAt?: number): BookNote => ({
-  id, bookHash: book.hash, type: 'annotation', cfi: 'epubcfi(/6/2)',
-  text: id, note: '', createdAt: 1, updatedAt, deletedAt,
+  id,
+  bookHash: book.hash,
+  type: 'annotation',
+  cfi: 'epubcfi(/6/2)',
+  text: id,
+  note: '',
+  createdAt: 1,
+  updatedAt,
+  deletedAt,
 });
 
 function disk(initial: string) {
@@ -24,46 +31,114 @@ function disk(initial: string) {
     value = content;
   });
   return {
-    fs: { exists: async () => true, readFile: async () => value, writeFile } as unknown as FileSystem,
+    fs: {
+      exists: async () => true,
+      readFile: async () => value,
+      writeFile,
+    } as unknown as FileSystem,
     read: () => JSON.parse(value) as BookConfig,
     writeFile,
   };
 }
 
 describe('OpenRead local config merge', () => {
+  it('keeps settings edited in another tab during a progress save', async () => {
+    const stored = disk(
+      JSON.stringify({
+        schemaVersion: 2,
+        viewSettingsUpdatedAt: 30,
+        viewSettings: { defaultFontSize: 24 },
+      }),
+    );
+    await saveBookConfig(
+      stored.fs,
+      book,
+      {
+        location: 'later',
+        updatedAt: 40,
+        viewSettingsUpdatedAt: 20,
+        viewSettings: { defaultFontSize: 16 },
+      },
+      undefined,
+      true,
+    );
+    expect(stored.read()).toMatchObject({
+      location: 'later',
+      viewSettings: { defaultFontSize: 24 },
+      viewSettingsUpdatedAt: 30,
+    });
+  });
   it('merges separate notes while retaining the newest reading position and tombstones', async () => {
-    const stored = disk(JSON.stringify({
-      schemaVersion: 2, updatedAt: 20, location: 'newer', progress: [20, 100],
-      readingProgressUpdatedAt: 20, booknotes: [note('peer', 20), note('deleted', 20, 20)],
-    }));
-    await saveBookConfig(stored.fs, book, {
-      updatedAt: 30, location: 'older', progress: [5, 100],
-      readingProgressUpdatedAt: 5, booknotes: [note('mine', 30), note('deleted', 5)],
-    }, undefined, true);
-    expect(stored.read()).toMatchObject({ location: 'newer', progress: [20, 100], readingProgressUpdatedAt: 20 });
-    expect(stored.read().booknotes?.map((n) => n.id).sort()).toEqual(['deleted', 'mine', 'peer']);
+    const stored = disk(
+      JSON.stringify({
+        schemaVersion: 2,
+        updatedAt: 20,
+        location: 'newer',
+        progress: [20, 100],
+        readingProgressUpdatedAt: 20,
+        booknotes: [note('peer', 20), note('deleted', 20, 20)],
+      }),
+    );
+    await saveBookConfig(
+      stored.fs,
+      book,
+      {
+        updatedAt: 30,
+        location: 'older',
+        progress: [5, 100],
+        readingProgressUpdatedAt: 5,
+        booknotes: [note('mine', 30), note('deleted', 5)],
+      },
+      undefined,
+      true,
+    );
+    expect(stored.read()).toMatchObject({
+      location: 'newer',
+      progress: [20, 100],
+      readingProgressUpdatedAt: 20,
+    });
+    expect(
+      stored
+        .read()
+        .booknotes?.map((n) => n.id)
+        .sort(),
+    ).toEqual(['deleted', 'mine', 'peer']);
     expect(stored.read().booknotes?.find((n) => n.id === 'deleted')?.deletedAt).toBe(20);
   });
 
   it('does not let a second legacy migration replace an already edited note', async () => {
     const old: BookNote = { ...note('highlight', 1), style: 'highlight', note: 'old' };
     const split = { ...note('split', 2), note: 'old split note' };
-    const stored = disk(JSON.stringify({
-      schemaVersion: 1, updatedAt: 2, booknotes: [old, split],
-    }));
-    await saveBookConfig(stored.fs, book, {
-      schemaVersion: 3, updatedAt: 30, booknotes: [
-        { ...old, note: 'edited', updatedAt: 30 },
-        { ...split, deletedAt: 20, updatedAt: 20 },
-      ],
-    }, undefined, true);
+    const stored = disk(
+      JSON.stringify({
+        schemaVersion: 1,
+        updatedAt: 2,
+        booknotes: [old, split],
+      }),
+    );
+    await saveBookConfig(
+      stored.fs,
+      book,
+      {
+        schemaVersion: 3,
+        updatedAt: 30,
+        booknotes: [
+          { ...old, note: 'edited', updatedAt: 30 },
+          { ...split, deletedAt: 20, updatedAt: 20 },
+        ],
+      },
+      undefined,
+      true,
+    );
     expect(stored.read().booknotes?.find((n) => n.id === 'highlight')?.note).toBe('edited');
     expect(stored.read().booknotes?.find((n) => n.id === 'split')?.deletedAt).toBe(20);
   });
 
   it('does not overwrite an invalid stored config', async () => {
     const stored = disk('{broken');
-    await expect(saveBookConfig(stored.fs, book, { updatedAt: 1 }, undefined, true)).rejects.toThrow();
+    await expect(
+      saveBookConfig(stored.fs, book, { updatedAt: 1 }, undefined, true),
+    ).rejects.toThrow();
     expect(stored.writeFile).not.toHaveBeenCalled();
   });
 });

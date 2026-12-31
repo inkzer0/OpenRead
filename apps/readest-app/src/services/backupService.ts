@@ -360,7 +360,8 @@ export function mergeBookConfigs(
   const backupPage = backup.progress?.[0] ?? 0;
 
   // Use the config with higher progress as base
-  const base = backupPage > currentPage ? { ...backup } : { ...current };
+  const base =
+    !Object.keys(current).length || backupPage > currentPage ? { ...backup } : { ...current };
 
   // Merge booknotes from both configs
   const noteMap = new Map<string, BookNote>();
@@ -715,8 +716,10 @@ async function restoreLibraryEntries(
   // Snapshot only the rows present before extraction. Later library saves
   // must not roll back changes made in another reader while restoring.
   const restoreBase = new Map(
-    currentBooks.map(({ coverImageUrl: _cover, ...book }) =>
-      [book.hash, JSON.parse(JSON.stringify(book)) as Book] as const),
+    currentBooks.map(
+      ({ coverImageUrl: _cover, ...book }) =>
+        [book.hash, JSON.parse(JSON.stringify(book)) as Book] as const,
+    ),
   );
   const restoredHashes = new Set<string>();
 

@@ -4,7 +4,7 @@ async function loadJSONFile(
   fs: FileSystem,
   path: string,
   base: BaseDir,
-): Promise<{ success: boolean; data?: unknown; error?: unknown }> {
+): Promise<{ success: boolean; data?: unknown; error?: unknown; readFailed?: boolean }> {
   try {
     const txt = await fs.readFile(path, base, 'text');
     if (!txt || typeof txt !== 'string' || txt.trim().length === 0) {
@@ -17,7 +17,7 @@ async function loadJSONFile(
       return { success: false, error: `JSON parse error: ${parseError}` };
     }
   } catch (error) {
-    return { success: false, error };
+    return { success: false, error, readFailed: true };
   }
 }
 
@@ -37,6 +37,11 @@ export async function safeLoadJSON<T>(
   const mainResult = await loadJSONFile(fs, filename, base);
   if (mainResult.success && (!validate || validate(mainResult.data))) {
     return mainResult.data as T;
+  }
+
+  // Never repair a transient I/O failure with a potentially older backup.
+  if (validate && mainResult.readFailed && (await fs.exists(filename, base))) {
+    throw mainResult.error;
   }
 
   const backupResult = await loadJSONFile(fs, backupFilename, base);

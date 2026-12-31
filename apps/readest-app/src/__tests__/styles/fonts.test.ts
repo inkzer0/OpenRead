@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('@/utils/misc', () => ({ isCJKEnv: vi.fn(() => false) }));
+vi.mock('@/utils/misc', () => ({
+  isCJKEnv: vi.fn(() => false),
+  stubTranslation: (s: string) => s,
+}));
 vi.mock('@/utils/path', () => ({
   getFilename: vi.fn((path: string) => path.split('/').pop() || path),
 }));

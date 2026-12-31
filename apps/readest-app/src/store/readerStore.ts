@@ -146,6 +146,9 @@ function saveBookViewSettings(key: string, viewState: ViewState, viewSettings: V
           config: {
             ...bookData.config,
             updatedAt: Date.now(),
+            ...(process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1'
+              ? { viewSettingsUpdatedAt: Date.now() }
+              : {}),
             // The sidebar tab is written to the book config only, so keep
             // it rather than the live copy's stale value (#6836).
             viewSettings: {

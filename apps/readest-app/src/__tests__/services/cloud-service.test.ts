@@ -282,7 +282,11 @@ describe('cloudService', () => {
 
         await deleteBook(mockFs, book, 'purge');
 
-        expect(mockFs.removeDir).not.toHaveBeenCalled();
+        expect(mockFs.removeDir).toHaveBeenCalledExactlyOnceWith(
+          `cover-thumbnails/${book.hash}`,
+          'Cache',
+          true,
+        );
         expect(book.downloadedAt).toBeNull();
       });
     });

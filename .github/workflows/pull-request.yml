@@ -189,6 +189,7 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - run: node scripts/prepare-openread-sources.mjs
       - name: install Dependencies
         working-directory: apps/readest-app
         run: |
@@ -264,6 +265,7 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - run: node scripts/prepare-openread-sources.mjs
       - name: install Dependencies
         working-directory: apps/readest-app
         run: |
@@ -292,6 +294,7 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - run: node scripts/prepare-openread-sources.mjs
       - name: install Dependencies
         working-directory: apps/readest-app
         run: |

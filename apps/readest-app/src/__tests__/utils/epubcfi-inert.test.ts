@@ -809,12 +809,16 @@ describe('epubcfi cfi-inert element filtering', () => {
         </body>
       </html>`);
 
-    it('generates an empty-start (`,,`) CFI when the range start anchors on the skip-link', () => {
+    it('anchors the start before the inert skip-link without losing the end', () => {
       const doc = page();
       const range = doc.createRange();
       range.setStart(doc.getElementById('skip-link')!, 0);
       range.setEnd(doc.getElementById('last')!.firstChild!, 58);
-      expect(CFI.fromRange(range)).toBe('epubcfi(/4,,/20[last]/1:58)');
+      const cfi = CFI.fromRange(range);
+      expect(cfi).toBe('epubcfi(/4,/1:11,/20[last]/1:58)');
+      const restored = CFI.toRange(doc, CFI.parse(cfi));
+      expect(restored?.endContainer).toBe(doc.getElementById('last')!.firstChild);
+      expect(restored?.endOffset).toBe(58);
     });
 
     it('resolves the empty-start CFI to a range from the section start to the last element', () => {

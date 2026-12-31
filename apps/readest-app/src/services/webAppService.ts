@@ -1,5 +1,10 @@
 import {
-  FileSystem, BaseDir, AppPlatform, ResolvedPath, FileItem, SaveLibraryBooksOptions,
+  FileSystem,
+  BaseDir,
+  AppPlatform,
+  ResolvedPath,
+  FileItem,
+  SaveLibraryBooksOptions,
 } from '@/types/system';
 import type { Book, BookConfig } from '@/types/book';
 import type { SystemSettings } from '@/types/settings';
@@ -319,11 +324,18 @@ const indexedDBFileSystem: FileSystem = {
 let opfsRoot: Promise<FileSystemDirectoryHandle | null> | undefined;
 const getOpfsRoot = () =>
   (opfsRoot ??= (async () => {
-    try {
-      if (!('createWritable' in FileSystemFileHandle.prototype)) return null;
-      return await navigator.storage.getDirectory();
-    } catch {
+    if (
+      typeof FileSystemFileHandle === 'undefined' ||
+      !('createWritable' in FileSystemFileHandle.prototype) ||
+      !navigator.storage?.getDirectory
+    )
       return null;
+    try {
+      return await navigator.storage.getDirectory();
+    } catch (error) {
+      opfsRoot = undefined;
+      if ((error as DOMException).name === 'NotSupportedError') return null;
+      throw error;
     }
   })());
 
@@ -576,9 +588,7 @@ export class WebAppService extends BaseAppService {
       return super.saveBookConfig(book, config, settings);
     }
     const save = () => saveMergedBookConfig(this.fs, book, config, settings, true);
-    return navigator.locks
-      ? navigator.locks.request(`openread:config:${book.hash}`, save)
-      : save();
+    return navigator.locks ? navigator.locks.request(`openread:config:${book.hash}`, save) : save();
   }
 
   override async loadLibraryBooks() {

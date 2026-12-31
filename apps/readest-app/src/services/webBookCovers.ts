@@ -9,8 +9,12 @@ type CoverBook = Pick<Book, 'hash' | 'coverHash' | 'coverDownloadedAt'>;
 const covers = new LRUCache<string, Promise<File | null>>(96);
 
 async function savedThumbnail(service: AppService, hash: string, cover: File) {
-  if (navigator.userAgent.includes('Firefox/') ||
-      typeof createImageBitmap !== 'function' || typeof OffscreenCanvas === 'undefined') return cover;
+  if (
+    navigator.userAgent.includes('Firefox/') ||
+    typeof createImageBitmap !== 'function' ||
+    typeof OffscreenCanvas === 'undefined'
+  )
+    return cover;
   const folder = `cover-thumbnails/${hash}`;
   const path = `${folder}/${await partialMD5(cover)}-${cover.size}.jpg`;
   const saved = await service.openFile(path, 'Cache').catch(() => null);
@@ -28,10 +32,12 @@ async function savedThumbnail(service: AppService, hash: string, cover: File) {
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
     const thumbnail = new File(
-      [await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 })], cover.name,
+      [await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 })],
+      cover.name,
       { type: 'image/jpeg' },
     );
-    void service.deleteDir(folder, 'Cache')
+    void service
+      .deleteDir(folder, 'Cache')
       .then(() => service.writeFile(path, 'Cache', thumbnail))
       .catch(() => undefined);
     return thumbnail;
@@ -46,10 +52,15 @@ export function readWebCover(book: CoverBook, thumbnail = false) {
   const key = `${book.hash}:${book.coverHash ?? ''}:${book.coverDownloadedAt ?? ''}:${thumbnail}`;
   const cached = covers.get(key);
   if (cached) return cached;
-  const request = service.openFile(getCoverFilename(book), 'Books')
-    .then((file) => file.size
-      ? (thumbnail ? savedThumbnail(service, book.hash, file).catch(() => file) : file)
-      : null)
+  const request = service
+    .openFile(getCoverFilename(book), 'Books')
+    .then((file) =>
+      file.size
+        ? thumbnail
+          ? savedThumbnail(service, book.hash, file).catch(() => file)
+          : file
+        : null,
+    )
     .catch(() => null);
   covers.set(key, request);
   void request.then((file) => {

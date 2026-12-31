@@ -143,6 +143,7 @@ export const useFileSync = (bookKey: string) => {
   const lastPulledAtRef = useRef(0);
   const hasPulledOnce = useRef(false);
   const pulledEngines = useRef(new WeakSet<FileSyncEngine>());
+  const retryInitialPull = useRef(false);
   /** Backends whose book binary this instance already pushed. */
   const fileSyncedRef = useRef(new Set<FileSyncBackendKind>());
   /** Backends whose cover this instance already pushed. */
@@ -369,8 +370,10 @@ export const useFileSync = (bookKey: string) => {
       const config = getConfig(bookKey);
       if (!config) break;
       if (
-        kind === 'openreadR2' && allowsPull(kind) && !pulledEngines.current.has(engine) &&
-        wantProgress && !config.readingProgressUpdatedAt
+        kind === 'openreadR2' &&
+        allowsPull(kind) &&
+        !pulledEngines.current.has(engine) &&
+        wantProgress
       ) {
         failed = true;
         continue;
@@ -523,6 +526,8 @@ export const useFileSync = (bookKey: string) => {
         authNotifiedRef.current.delete(kind);
         pulled.push({ kind, engine, wantProgress, wantNotes, remote });
       } catch (error) {
+        if (kind === 'openreadR2' && wantProgress && !pulledEngines.current.has(engine))
+          retryInitialPull.current = true;
         reportPullError(kind, wantProgress, error);
       }
     }
@@ -556,6 +561,7 @@ export const useFileSync = (bookKey: string) => {
           applied = true;
         }
         pulledEngines.current.add(engine);
+        if (kind === 'openreadR2') retryInitialPull.current = false;
         recordFlow({
           ...flowOf(kind, wantProgress),
           direction: 'pull',
@@ -664,10 +670,18 @@ export const useFileSync = (bookKey: string) => {
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const debouncedPush = useCallback(
-    debounce(() => {
-      if (!dirtyRef.current) return;
-      syncRefs.current.pushNow();
-    }, PUSH_DEBOUNCE_MS),
+    debounce(
+      () => {
+        if (!dirtyRef.current) return;
+        if (retryInitialPull.current) {
+          void syncRefs.current.pullNow().then(() => {
+            if (dirtyRef.current) void syncRefs.current.pushNow();
+          });
+        } else void syncRefs.current.pushNow();
+      },
+      PUSH_DEBOUNCE_MS,
+      { emitLast: true, maxWait: 15_000 },
+    ),
     [],
   );
 
@@ -787,7 +801,10 @@ export const useFileSync = (bookKey: string) => {
   // [CF-FORK] Flush the current config before the browser freezes the page.
   useEffect(() => {
     const flush = () => {
-      if (dirtyRef.current) debouncedPush.flush();
+      if (dirtyRef.current) {
+        debouncedPush.cancel();
+        void syncRefs.current.pushNow();
+      }
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flush();

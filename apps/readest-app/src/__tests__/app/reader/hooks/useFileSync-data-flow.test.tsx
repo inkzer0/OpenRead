@@ -7,7 +7,7 @@ import { buildRemotePayload } from '@/services/sync/file/wire';
 const h = vi.hoisted(() => {
   const settings = { webdav: { enabled: true, serverUrl: 'https://dav', strategy: 'silent' } };
   const book = { hash: 'h1', title: 'Dune', format: 'EPUB' };
-  const config = { booknotes: [], location: 'epubcfi(/6/4)' };
+  const config = { booknotes: [], location: 'epubcfi(/6/4)', readingProgressUpdatedAt: 1 };
   const data = {
     getConfig: () => config,
     setConfig: vi.fn(),

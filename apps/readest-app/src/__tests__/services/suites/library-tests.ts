@@ -16,6 +16,12 @@ function makeBook(overrides: Partial<Book> = {}): Book {
 
 export function libraryTests(getService: () => AppService) {
   describe('Library', () => {
+    it('keeps a re-import over an older tombstone from another tab', async () => {
+      const service = getService();
+      await service.saveLibraryBooks([makeBook({ updatedAt: 4000, deletedAt: null })]);
+      await service.saveLibraryBooks([makeBook({ updatedAt: 2000, deletedAt: 2000 })]);
+      expect((await service.loadLibraryBooks())[0]?.deletedAt).toBeNull();
+    });
     it('should return empty array when no library file exists', async () => {
       const books = await getService().loadLibraryBooks();
       expect(books).toEqual([]);

@@ -839,13 +839,15 @@ describe('TransferManager', () => {
 
       expect(runFileBookDownload).toHaveBeenCalledWith(
         expect.objectContaining({ getAppService: expect.any(Function) }),
-        book,
+        expect.objectContaining({ hash: book.hash }),
         expect.any(Function),
         id,
       );
       expect(appService['downloadBook']).not.toHaveBeenCalled();
-      expect(updateBook).toHaveBeenCalledWith(book);
-      expect(book.downloadedAt).toBeTruthy();
+      expect(updateBook).toHaveBeenCalledWith(
+        expect.objectContaining({ hash: book.hash, downloadedAt: expect.any(Number) }),
+      );
+      expect(book.downloadedAt).toBeFalsy();
       expect(useTransferStore.getState().transfers[id]?.status).toBe('completed');
     });
 
@@ -878,7 +880,11 @@ describe('TransferManager', () => {
       expect(runFileBookDownload).toHaveBeenCalled();
       expect(appService['downloadBook']).toHaveBeenCalledTimes(readestEnabled ? 1 : 0);
       expect(updateBook).toHaveBeenCalledTimes(readestEnabled ? 1 : 0);
-      expect(!!book.downloadedAt).toBe(readestEnabled);
+      expect(book.downloadedAt).toBeFalsy();
+      if (readestEnabled)
+        expect(updateBook).toHaveBeenCalledWith(
+          expect.objectContaining({ hash: book.hash, downloadedAt: expect.any(Number) }),
+        );
       const transfer = useTransferStore.getState().transfers[id]!;
       if (readestEnabled) {
         expect(transfer.status).toBe('completed');

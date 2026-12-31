@@ -196,6 +196,13 @@ describe('RemoteFile fetcher injection', () => {
 });
 
 describe('RemoteFile multi-chunk fetchRange', () => {
+  it('rejects a repeated chunk with the right length but wrong offset', async () => {
+    const fetcher = async () =>
+      new Response(new Uint8Array(4), { status: 206, headers: { 'Content-Range': 'bytes 0-3/8' } });
+    const file = new RemoteFile('https://example.test/book', 'book', '', 0, fetcher);
+    Object.defineProperty(file, 'size', { value: 8 });
+    await expect(file.fetchRangePart(4, 7)).rejects.toThrow('Invalid Content-Range');
+  });
   it('keeps chunk order and caps in-flight requests when responses resolve out of order', async () => {
     const SIZE = 10 * 1024 * 1000;
     let inFlight = 0;

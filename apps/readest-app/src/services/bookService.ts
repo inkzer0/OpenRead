@@ -1342,19 +1342,24 @@ export async function saveBookConfig(
       const merged = mergeNotes(config.booknotes ?? [], disk.booknotes ?? []);
       const notes = (disk.schemaVersion ?? 0) < 2 ? unifyAnnotations(merged) : merged;
       const incomingClock =
-        config.readingProgressUpdatedAt ?? (config.location ? config.updatedAt ?? 0 : 0);
+        config.readingProgressUpdatedAt ?? (config.location ? (config.updatedAt ?? 0) : 0);
       const diskClock =
-        disk.readingProgressUpdatedAt ?? (disk.location ? disk.updatedAt ?? 0 : 0);
+        disk.readingProgressUpdatedAt ?? (disk.location ? (disk.updatedAt ?? 0) : 0);
       const keepDiskPosition = !!disk.location && (!config.location || diskClock >= incomingClock);
       config = {
         ...config,
         booknotes: notes,
-        ...(keepDiskPosition ? {
-          location: disk.location,
-          progress: disk.progress,
-          xpointer: disk.xpointer,
-          readingProgressUpdatedAt: diskClock,
-        } : {}),
+        ...((disk.viewSettingsUpdatedAt ?? 0) > (config.viewSettingsUpdatedAt ?? 0)
+          ? { viewSettings: disk.viewSettings, viewSettingsUpdatedAt: disk.viewSettingsUpdatedAt }
+          : {}),
+        ...(keepDiskPosition
+          ? {
+              location: disk.location,
+              progress: disk.progress,
+              xpointer: disk.xpointer,
+              readingProgressUpdatedAt: diskClock,
+            }
+          : {}),
       };
     }
   }

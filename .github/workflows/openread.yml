@@ -1,7 +1,7 @@
 name: OpenRead verification
 on:
   push:
-    branches: [main, 'adapt/upstream-*']
+    branches: [main]
   pull_request:
     branches: [main]
 permissions:
@@ -35,7 +35,7 @@ jobs:
           node scripts/prepare-openread-sources.mjs
           node scripts/prepare-openread-sources.mjs
           git -C packages/foliate-js apply --reverse --check "$PWD/patches/foliate-2026-12-reading.patch"
-          pnpm --filter @readest/readest-app... install --frozen-lockfile
+          pnpm install --frozen-lockfile
           pnpm --filter @readest/readest-app setup-vendors
       - name: Local Workers file API tests
         run: node --test cloudflare/openread-files.test.mjs

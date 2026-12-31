@@ -96,7 +96,7 @@ describe('selective backups (#7752)', () => {
       libraryRestored: true,
       settingsRestored: false,
     });
-    expect(target.saveLibraryBooks).toHaveBeenCalledWith([book]);
+    expect(target.saveLibraryBooks).toHaveBeenCalledWith([book], { restoreBase: new Map() });
     expect(target.saveSettings).not.toHaveBeenCalled();
   });
 
