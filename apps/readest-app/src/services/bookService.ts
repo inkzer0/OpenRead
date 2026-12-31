@@ -1,3 +1,4 @@
+import { incomingNoteWins } from '@/utils/booknoteStamp';
 import { SystemSettings } from '@/types/settings';
 import { FileSystem, AppPlatform, BaseDir, OsPlatform } from '@/types/system';
 import {
@@ -504,7 +505,7 @@ export async function mergeBooks(
     for (const { config } of configs) {
       for (const note of config.booknotes ?? []) {
         const existing = noteMap.get(note.id);
-        if (!existing || (note.updatedAt || 0) > (existing.updatedAt || 0)) {
+        if (!existing || incomingNoteWins(existing, note)) {
           noteMap.set(note.id, note);
         }
       }

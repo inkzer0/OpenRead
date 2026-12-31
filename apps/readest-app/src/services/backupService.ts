@@ -1,3 +1,4 @@
+import { incomingNoteWins } from '@/utils/booknoteStamp';
 import { mergeBookshelfStates } from '@/services/bookshelves/state';
 import type { Configuration, FileEntry, ZipWriter } from '@zip.js/zip.js';
 import { AppService, FileItem } from '@/types/system';
@@ -370,7 +371,7 @@ export function mergeBookConfigs(
   }
   for (const note of backup.booknotes ?? []) {
     const existing = noteMap.get(note.id);
-    if (!existing || (note.updatedAt || 0) > (existing.updatedAt || 0)) {
+    if (!existing || incomingNoteWins(existing, note)) {
       noteMap.set(note.id, note);
     }
   }

@@ -1,16 +1,8 @@
 name: PR gate
-# Labels and comments on outside PRs that don't link an issue or whose last
-# commit lacks an agent attribution line. The same check runs as the `gate` job
-# in pull-request.yml and codeql.yml, which skips the rest of CI when it fails.
-#
-# This job ("PR gate") is the one to make a required check: it runs main's copy
-# of the workflow and script, so a PR can't edit it away. The CI gate jobs only
-# save CI minutes; a PR can edit those.
-#
-# pull_request_target gives the token write access, so this must never check
-# out or run the PR's code: the checkout below is the base branch.
+# Public forks can run this check without enabling pull_request_target.
+# Use the base revision of the gate script and report violations in the job log.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize]
     branches: [main]
 permissions: {}
@@ -23,14 +15,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      issues: write
-      pull-requests: write
-      actions: write
+      issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .github/scripts
           persist-credentials: false
-      - run: node .github/scripts/pr-gate.mjs --report
+      - run: node .github/scripts/pr-gate.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}

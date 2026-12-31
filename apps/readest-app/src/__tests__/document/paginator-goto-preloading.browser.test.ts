@@ -135,8 +135,9 @@ describe('paginator jumps into a section still preloading (browser)', () => {
     expect(relocations.at(-1), 'the later jump, to a-2').toContain('a page 2');
   });
 
-  it('leaves a later jump where it went while an earlier one loads the section before its target', async () => {
-    // b is shorter than a spread: a jump to it loads a, the section before
+  it('shows a short target without waiting for the previous chapter and keeps the next jump', async () => {
+    // Paginated opens place the target first. Hold any load of the preceding
+    // chapter until the second jump has landed.
     const sections = [pages('a', 6), pages('b', 1), pages('c', 12), pages('d', 6)].map((body) =>
       makeSection(body),
     );
@@ -146,12 +147,14 @@ describe('paginator jumps into a section still preloading (browser)', () => {
     // going to d drops a, three sections away
     await el.goTo({ index: 3 });
     expect(el.getContents().map((c) => c.index)).not.toContain(0);
-    const { held, release } = hold(sections[0]!.load());
-    const first = el.goTo({ index: 1 });
-    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const { release } = hold(sections[0]!.load());
+    await el.goTo({ index: 1 });
+    expect(el.primaryIndex).toBe(1);
+    expect(relocations.at(-1)).toContain('b page 0');
     await el.goTo(at(3, 'd-2'));
     release();
-    await first;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(el.primaryIndex).toBe(3);
     expect(relocations.at(-1), 'the later jump, to d-2').toContain('d page 2');
   });
 
