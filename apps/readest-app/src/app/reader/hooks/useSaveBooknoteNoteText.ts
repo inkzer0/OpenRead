@@ -43,8 +43,12 @@ export function useSaveBooknoteNoteText(bookKey: string) {
         } catch (error) {
           const latest = getConfig(bookKey)?.booknotes;
           // Restore only our optimistic edit, preserving concurrent sync/edit changes.
-          const isOurs = ({ id, updatedAt, deletedAt }: BookNote) =>
-            id === booknoteId && updatedAt === result.updatedBooknote.updatedAt && !deletedAt;
+          const isOurs = ({ id, cfi, note, updatedAt, deletedAt }: BookNote) =>
+            id === booknoteId &&
+            cfi === result.updatedBooknote.cfi &&
+            note === result.updatedBooknote.note &&
+            updatedAt === result.updatedBooknote.updatedAt &&
+            !deletedAt;
           if (latest?.some(isOurs)) {
             const { note, updatedAt } = previousBooknotes.find(
               (note) => note.id === booknoteId && !note.deletedAt,
