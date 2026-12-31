@@ -45,6 +45,22 @@ describe('OpenRead local config merge', () => {
     expect(stored.read().booknotes?.find((n) => n.id === 'deleted')?.deletedAt).toBe(20);
   });
 
+  it('does not let a second legacy migration replace an already edited note', async () => {
+    const old: BookNote = { ...note('highlight', 1), style: 'highlight', note: 'old' };
+    const split = { ...note('split', 2), note: 'old split note' };
+    const stored = disk(JSON.stringify({
+      schemaVersion: 1, updatedAt: 2, booknotes: [old, split],
+    }));
+    await saveBookConfig(stored.fs, book, {
+      schemaVersion: 3, updatedAt: 30, booknotes: [
+        { ...old, note: 'edited', updatedAt: 30 },
+        { ...split, deletedAt: 20, updatedAt: 20 },
+      ],
+    }, undefined, true);
+    expect(stored.read().booknotes?.find((n) => n.id === 'highlight')?.note).toBe('edited');
+    expect(stored.read().booknotes?.find((n) => n.id === 'split')?.deletedAt).toBe(20);
+  });
+
   it('does not overwrite an invalid stored config', async () => {
     const stored = disk('{broken');
     await expect(saveBookConfig(stored.fs, book, { updatedAt: 1 }, undefined, true)).rejects.toThrow();

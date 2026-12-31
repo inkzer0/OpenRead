@@ -1337,10 +1337,10 @@ export async function saveBookConfig(
     const stored = await readBookConfig(fs, book);
     if (stored !== null) {
       const disk = JSON.parse(stored) as BookConfig;
-      const diskNotes = (disk.schemaVersion ?? 0) < 2
-        ? unifyAnnotations(disk.booknotes ?? [])
-        : disk.booknotes ?? [];
-      const notes = mergeNotes(config.booknotes ?? [], diskNotes);
+      // Merge first: migrating an old disk snapshot stamps it with the
+      // current time, which must not make its old note win over a live edit.
+      const merged = mergeNotes(config.booknotes ?? [], disk.booknotes ?? []);
+      const notes = (disk.schemaVersion ?? 0) < 2 ? unifyAnnotations(merged) : merged;
       const incomingClock =
         config.readingProgressUpdatedAt ?? (config.location ? config.updatedAt ?? 0 : 0);
       const diskClock =

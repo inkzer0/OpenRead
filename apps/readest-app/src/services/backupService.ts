@@ -776,7 +776,15 @@ async function restoreLibraryEntries(
       if (!(await appService.exists(bookDir, 'Books'))) {
         await appService.createDir(bookDir, 'Books');
       }
-      bulkEntries.push(...bookFileEntries);
+      // Another OpenRead tab may import this same hash during extraction.
+      // Configs must use the locked merge path even for a new library row.
+      for (const entry of bookFileEntries) {
+        (process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1' &&
+        entry.filename.endsWith('/config.json')
+          ? configMerges
+          : bulkEntries
+        ).push(entry);
+      }
       currentBooks.push(backupBook);
       currentBooksMap.set(backupBook.hash, backupBook);
       booksAdded++;
