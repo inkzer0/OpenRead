@@ -50,6 +50,13 @@ const initI18n = async () => {
       },
     });
 
+  // Keep regional fallback language codes on i18next 26.
+  i18n.on('languageChanging', (lng) => {
+    if (lng && !lng.includes('.') && !SUPPORTED_LNGS.includes(lng)) {
+      i18n.addResourceBundle(lng, 'translation', { [lng]: lng });
+    }
+  });
+
   i18n.on('languageChanged', (lng) => {
     if (typeof window !== 'undefined') {
       console.log('Language changed to', lng);
