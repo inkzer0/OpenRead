@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-      - run: node --test cloudflare/*.test.mjs
+      - run: node --test cloudflare/openread-site-key.test.mjs cloudflare/openread-source.test.mjs cloudflare/r2-cleanup-plan.test.mjs cloudflare/r2-usage.test.mjs
   web:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -37,6 +37,8 @@ jobs:
           git -C packages/foliate-js apply --reverse --check "$PWD/patches/foliate-2026-12-reading.patch"
           pnpm --filter @readest/readest-app... install --frozen-lockfile
           pnpm --filter @readest/readest-app setup-vendors
+      - name: Local Workers file API tests
+        run: node --test cloudflare/openread-files.test.mjs
       - name: Type check
         working-directory: apps/readest-app
         run: pnpm exec tsc --noEmit
