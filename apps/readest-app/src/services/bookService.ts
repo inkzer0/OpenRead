@@ -485,11 +485,7 @@ export async function mergeBooks(
     const str = await readBookConfig(fs, candidate);
     if (str === null) continue;
     // Do not merge or remove a duplicate whose config could not be decoded.
-    const config = JSON.parse(str);
-    if (!config || typeof config !== 'object' || Array.isArray(config)) {
-      throw new Error('Invalid book config');
-    }
-    configs.push({ book: candidate, config });
+    configs.push({ book: candidate, config: JSON.parse(str) });
   }
 
   let mergedConfigData: string | undefined;
@@ -1306,7 +1302,12 @@ export async function resolveNativeBookFilePath(
 async function readBookConfig(fs: FileSystem, book: Book): Promise<string | null> {
   const path = getConfigFilename(book);
   if (!(await fs.exists(path, 'Books'))) return null;
-  return (await fs.readFile(path, 'Books', 'text')) as string;
+  const content = (await fs.readFile(path, 'Books', 'text')) as string;
+  const config = JSON.parse(content);
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new Error('Invalid book config');
+  }
+  return content;
 }
 
 export async function loadBookConfig(

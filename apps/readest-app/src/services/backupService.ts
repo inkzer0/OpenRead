@@ -842,7 +842,7 @@ async function restoreLibraryEntries(
   reviveRestoredBooks(revivedBooks);
 
   // Save merged library
-  await appService.saveLibraryBooks(currentBooks);
+  await appService.saveLibraryBooks(currentBooks, { overwrite: true });
 
   return { booksAdded, booksUpdated };
 }

@@ -586,7 +586,9 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
         const existing = state.booksData[id];
         if (!existing) return state;
         const old = existing.config;
-        const progressClock = old?.readingProgressUpdatedAt ?? old?.updatedAt ?? 0;
+        const progressClock = old?.readingProgressUpdatedAt ?? (old?.location ? old.updatedAt : 0) ?? 0;
+        // The first relocation only restores the saved position; it is not a new read.
+        const initialRelocate = !getBookProgress(key) || !viewState.inited;
         return {
           booksData: {
             ...state.booksData,
@@ -599,7 +601,7 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
                 ...(process.env['NEXT_PUBLIC_OPENREAD_WORKERS'] === '1'
                   ? {
                       readingProgressUpdatedAt:
-                        old?.location === location
+                        initialRelocate || viewState.previewMode || old?.location === location
                           ? progressClock
                           : Math.max(Date.now(), progressClock + 1),
                     }

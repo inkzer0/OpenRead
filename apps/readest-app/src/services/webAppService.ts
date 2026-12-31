@@ -401,8 +401,20 @@ const writeWebFile = async (path: string, base: BaseDir, content: string | Array
     try {
       // A File streams from disk, and a RemoteFile has its bytes only in stream().
       // The writable replaces the old file only once it closes.
-      const source = content instanceof File ? content.stream() : new Blob([content]).stream();
-      await source.pipeTo(await handle.createWritable());
+      const localFile = content instanceof File && content.stream === File.prototype.stream;
+      if (localFile && navigator.userAgent.includes('Chrome/')) {
+        const writable = await handle.createWritable();
+        try {
+          await writable.write(content);
+          await writable.close();
+        } catch (error) {
+          await writable.abort().catch(() => undefined);
+          throw error;
+        }
+      } else {
+        const source = content instanceof File ? content.stream() : new Blob([content]).stream();
+        await source.pipeTo(await handle.createWritable());
+      }
     } catch (error) {
       // An empty new file would pass exists() and hide a copy in IndexedDB.
       if (!existing) await removeEntryWhenUnlocked(dir, name);

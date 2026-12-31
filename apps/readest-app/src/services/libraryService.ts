@@ -2,6 +2,7 @@ import { FileSystem, SaveLibraryBooksOptions } from '@/types/system';
 import { Book } from '@/types/book';
 import { getLibraryFilename } from '@/utils/book';
 import { safeLoadJSON, safeSaveJSON } from './persistence';
+import { mergeBookMetadata } from './sync/file/merge';
 
 const COVER_CONCURRENCY = 20;
 
@@ -33,6 +34,20 @@ export async function loadLibraryBooks(
   });
 
   return books;
+}
+
+// Other windows may have persisted newer field-level changes since this row was loaded.
+function mergeRows(row: Book, other: Book): Book {
+  const merged = mergeBookMetadata(row, other);
+  if ((other.coverUpdatedAt ?? 0) > (row.coverUpdatedAt ?? 0)) {
+    merged.coverHash = other.coverHash;
+    merged.coverUpdatedAt = other.coverUpdatedAt;
+    merged.coverDownloadedAt = other.coverDownloadedAt;
+  }
+  if (other.updatedAt > row.updatedAt) {
+    merged.uploadedAt = other.uploadedAt;
+  }
+  return merged;
 }
 
 export async function saveLibraryBooks(
@@ -71,7 +86,13 @@ export async function saveLibraryBooks(
       }
       if (book.updatedAt < onDisk.deletedAt) continue;
     }
-    merged.set(book.hash, book); // incoming wins per hash
+    if (!onDisk || onDisk.deletedAt || book.deletedAt || options?.overwrite) {
+      merged.set(book.hash, book);
+    } else if (options?.reading && !options.reading.hashes.has(book.hash)) {
+      merged.set(book.hash, mergeRows(onDisk, book));
+    } else {
+      merged.set(book.hash, mergeRows(book, onDisk));
+    }
   }
   await safeSaveJSON(fs, getLibraryFilename(), 'Books', Array.from(merged.values()));
 }
